@@ -103,8 +103,13 @@ pub async fn handle(cmd: Command, state: &AppState, tx: &EventTx) {
                 )
                 .await
                 {
-                    Ok(results) => {
-                        let _ = tx2.send(Event::SearchResults { results });
+                    Ok(search) => {
+                        let _ = tx2.send(Event::SearchResults {
+                            results: search.results,
+                        });
+                        if let Some(reason) = search.degraded {
+                            let _ = tx2.send(Event::Flash { message: reason });
+                        }
                     }
                     Err(e) => {
                         let _ = tx2.send(Event::Flash {

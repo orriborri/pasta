@@ -595,7 +595,7 @@ pub async fn route_new_tasks_semantic(vault: &Vault, embedder: Arc<Embedder>) {
             match crate::kb_search::search(embedder.clone(), &title, Some("vault"), None, None, 3)
                 .await
             {
-                Ok(r) => r,
+                Ok(r) => r.results,
                 Err(_) => continue,
             };
 

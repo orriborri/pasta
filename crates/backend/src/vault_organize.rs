@@ -73,6 +73,7 @@ pub async fn generate_daily(vault: &Vault, embedder: Arc<Embedder>) -> Result<()
         let backlinks: Vec<String> =
             crate::kb_search::search(embedder.clone(), &summary, Some("vault"), None, None, 3)
                 .await
+                .map(|s| s.results)
                 .unwrap_or_default()
                 .iter()
                 .filter_map(|r| {

@@ -9,6 +9,16 @@ use kb_query::SearchFilter;
 use kb_storage::Embedder;
 use pasta_common::ipc::SearchResultItem;
 
+/// The result of one backend search.
+#[derive(Debug)]
+pub struct BackendSearch {
+    /// Matching hits, best first, mapped for the TUI.
+    pub results: Vec<SearchResultItem>,
+    /// Set when the search ran full-text only; says why (see
+    /// [`kb_query::SearchOutcome::degraded`]).
+    pub degraded: Option<String>,
+}
+
 /// Search the knowledge base, mapping hits to the TUI's `SearchResultItem`.
 ///
 /// # Errors
@@ -20,7 +30,7 @@ pub async fn search(
     participant: Option<&str>,
     after: Option<&str>,
     limit: usize,
-) -> anyhow::Result<Vec<SearchResultItem>> {
+) -> anyhow::Result<BackendSearch> {
     let cfg = pasta_common::config::kb_config();
     search_with_config(&cfg, embedder, query, source, participant, after, limit).await
 }
@@ -37,7 +47,7 @@ pub async fn search_with_config(
     participant: Option<&str>,
     after: Option<&str>,
     limit: usize,
-) -> anyhow::Result<Vec<SearchResultItem>> {
+) -> anyhow::Result<BackendSearch> {
     let filter = SearchFilter {
         source: source.map(str::to_string),
         participant: participant.map(str::to_string),
@@ -48,7 +58,7 @@ pub async fn search_with_config(
     if let Some(reason) = &outcome.degraded {
         tracing::warn!(%reason, "TUI search ran full-text only");
     }
-    Ok(outcome
+    let results = outcome
         .hits
         .into_iter()
         .map(|r| SearchResultItem {
@@ -62,7 +72,11 @@ pub async fn search_with_config(
                 format!("{}\n{}", r.title, r.content)
             },
         })
-        .collect())
+        .collect();
+    Ok(BackendSearch {
+        results,
+        degraded: outcome.degraded,
+    })
 }
 
 /// Parse the TUI's `after` filter: an RFC 3339 timestamp, or a date taken as
@@ -160,7 +174,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let paths: Vec<&str> = hits.iter().map(|h| h.path.as_str()).collect();
+        let paths: Vec<&str> = hits.results.iter().map(|h| h.path.as_str()).collect();
         assert_eq!(paths, vec!["june-1"]);
     }
 
@@ -180,7 +194,30 @@ mod tests {
         let hits = search_with_config(&config, embedder, "budget", None, Some("alice"), None, 1)
             .await
             .unwrap();
-        let paths: Vec<&str> = hits.iter().map(|h| h.path.as_str()).collect();
+        let paths: Vec<&str> = hits.results.iter().map(|h| h.path.as_str()).collect();
         assert_eq!(paths, vec!["alice-1"]);
+    }
+
+    #[tokio::test]
+    async fn search_reports_a_degraded_search_with_its_full_text_hits() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = kb_core::KbConfig {
+            data_dir: dir.path().to_path_buf(),
+        };
+        let records = vec![record("r1", 1, "bob", "quarterly budget review")];
+        index(&config, &Arc::new(Embedder::fake(16)), &records).await;
+        kb_storage::TextIndex::open(&config)
+            .unwrap()
+            .upsert(&records)
+            .unwrap();
+
+        // Vectors of the wrong size cannot search the vector index.
+        let mismatched = Arc::new(Embedder::fake(8));
+        let search = search_with_config(&config, mismatched, "budget", None, None, None, 5)
+            .await
+            .unwrap();
+        assert!(search.degraded.is_some());
+        let paths: Vec<&str> = search.results.iter().map(|h| h.path.as_str()).collect();
+        assert_eq!(paths, vec!["r1"]);
     }
 }
