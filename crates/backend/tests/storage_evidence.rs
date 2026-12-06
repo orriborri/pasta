@@ -82,7 +82,7 @@ fn records_which_code_paths_read_parquet_directly() {
     );
     assert!(
         content.contains("vault_organize.rs"),
-        "evidence must name vault_organize.rs (PARA audit / daily feed) as a direct ParquetStore::read_all caller"
+        "evidence must name vault_organize.rs (daily feed) as a direct ParquetStore::read_all caller"
     );
 }
 
@@ -98,9 +98,8 @@ fn records_the_sqlite_store() {
 /// Requirement 7.2: the vault source must be indexed by the daemon, or the
 /// reason for excluding it must be recorded. As of this change, `fetch_cycle`
 /// only fetches `["gmail", "linear", "calendar", "slack"]` — vault is absent.
-/// The evidence must say so explicitly, since `audit_para` and
-/// `route_new_tasks_semantic` both filter on `source == "vault"` and are
-/// silently inert without it.
+/// The evidence must say so explicitly, since `route_new_tasks_semantic`
+/// filters on `source == "vault"` and is silently inert without it.
 #[test]
 fn records_vault_source_indexing_status() {
     let content = read_evidence();
@@ -113,8 +112,8 @@ fn records_vault_source_indexing_status() {
         "evidence must reference fetch_cycle's source list to show whether vault is included"
     );
     assert!(
-        content.contains("audit_para") || content.contains("route_new_tasks_semantic"),
-        "evidence must name the consumers left silently inert without a vault index (audit_para, route_new_tasks_semantic)"
+        content.contains("route_new_tasks_semantic"),
+        "evidence must name the consumer left silently inert without a vault index (route_new_tasks_semantic)"
     );
 }
 

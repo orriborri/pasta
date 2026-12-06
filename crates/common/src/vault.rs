@@ -142,7 +142,7 @@ impl VaultLayout {
     }
 
     /// Path to the stale-task archive (`4. Archive/Tasks-Stale/`), where the
-    /// vault manager moves stale and duplicate tasks.
+    /// vault manager moves duplicate tasks.
     #[must_use]
     pub fn stale_archive(&self) -> std::path::PathBuf {
         self.archive().join("Tasks-Stale")

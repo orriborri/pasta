@@ -58,7 +58,7 @@ pub async fn generate_daily() -> Result<()> {
 
     let mut activity: Vec<ActivityItem> = Vec::new(); // (source, text, backlinks)
     for (src, summary) in daily_candidates(&records, today_date) {
-        // Related PARA docs via kb-engine search.
+        // Related vault notes as backlinks, via kb-engine search.
         let backlinks: Vec<String> = crate::kb_search::search(&summary, Some("vault"), None, None, 3)
             .await
             .unwrap_or_default()
