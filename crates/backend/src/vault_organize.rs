@@ -3,11 +3,12 @@
 //! kb-engine hybrid search, and the daily feed reads recent kb records.
 
 use anyhow::Result;
-use chrono::{Local, TimeZone};
+use chrono::{Local, NaiveDate, TimeZone};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use kb_core::Record;
 use kb_storage::ParquetStore;
 use pasta_common::vault::{frontmatter_value, vault_path, walk_md_files, VaultLayout};
 
@@ -118,6 +119,32 @@ pub async fn audit_para() -> Result<String> {
     Ok(report)
 }
 
+/// The current version of each record in the store. Read errors are ignored,
+/// as the daily note has always done.
+fn current_records(store: &ParquetStore) -> Vec<Record> {
+    store.read_current().unwrap_or_default()
+}
+
+/// `(source, summary)` for each feed-source record created on `today`, once per record.
+fn daily_candidates(records: &[Record], today: NaiveDate) -> Vec<(String, String)> {
+    records
+        .iter()
+        .filter_map(|rec| {
+            let src = rec.source.to_string();
+            if !matches!(src.as_str(), "slack" | "gmail" | "linear") { return None; }
+            if Local.from_utc_datetime(&rec.created_at.naive_utc()).date_naive() != today { return None; }
+
+            let summary = if rec.title.is_empty() {
+                rec.content.lines().next().unwrap_or("").to_string()
+            } else {
+                rec.title.clone()
+            };
+            if summary.trim().is_empty() { return None; }
+            Some((src, summary))
+        })
+        .collect()
+}
+
 /// Generate the daily activity feed from recent kb-engine records.
 ///
 /// # Errors
@@ -129,23 +156,12 @@ pub async fn generate_daily() -> Result<()> {
     let layout = VaultLayout::new(vault);
     let daily_path = layout.daily_note(&today);
 
-    // Pull today's records from kb-engine's Parquet store.
+    // Pull the current version of each record from kb-engine's Parquet store.
     let cfg = pasta_common::config::kb_config();
-    let records = ParquetStore::new(&cfg).read_all().unwrap_or_default();
+    let records = current_records(&ParquetStore::new(&cfg));
 
     let mut activity: Vec<ActivityItem> = Vec::new(); // (source, text, backlinks)
-    for rec in &records {
-        let src = rec.source.to_string();
-        if !matches!(src.as_str(), "slack" | "gmail" | "linear") { continue; }
-        if Local.from_utc_datetime(&rec.created_at.naive_utc()).date_naive() != today_date { continue; }
-
-        let summary = if rec.title.is_empty() {
-            rec.content.lines().next().unwrap_or("").to_string()
-        } else {
-            rec.title.clone()
-        };
-        if summary.trim().is_empty() { continue; }
-
+    for (src, summary) in daily_candidates(&records, today_date) {
         // Related PARA docs via kb-engine search.
         let backlinks: Vec<String> = crate::kb_search::search(&summary, Some("vault"), None, None, 3)
             .await
@@ -285,6 +301,53 @@ fn category_of(path: &str, vault_layout: &VaultLayout) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::{Duration, Utc};
+    use kb_core::{KbConfig, Kind, Source};
+
+    fn record(title: &str, created_at: chrono::DateTime<Utc>) -> Record {
+        Record {
+            id: "slack-msg-1".to_string(),
+            source: Source::Slack,
+            kind: Kind::Message,
+            title: title.to_string(),
+            content: format!("body of {title}"),
+            author: "someone".to_string(),
+            participants: vec![],
+            created_at,
+            updated_at: created_at,
+            url: String::new(),
+            thread_id: String::new(),
+            entities: vec![],
+            tags: vec![],
+        }
+    }
+
+    #[test]
+    fn record_stored_in_several_versions_is_listed_once_in_daily_feed() {
+        let dir = std::env::temp_dir().join(format!("pasta-daily-current-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = ParquetStore::new(&KbConfig { data_dir: dir.clone() });
+
+        let now = Utc::now();
+        store
+            .write_at(&[record("first version", now)], now - Duration::hours(2))
+            .unwrap();
+        store
+            .write_at(&[record("latest version", now)], now - Duration::hours(1))
+            .unwrap();
+
+        let records = current_records(&store);
+        let today = Local.from_utc_datetime(&now.naive_utc()).date_naive();
+        let items = daily_candidates(&records, today);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(
+            items,
+            vec![("slack".to_string(), "latest version".to_string())],
+            "the daily feed must list the record once, with its newest title"
+        );
+    }
+
 
     /// Test that scan_para_docs uses VaultLayout instead of hardcoded paths
     /// 
