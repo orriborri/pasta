@@ -76,7 +76,8 @@ cockpit and outl remain later milestones from spec #5.
 `kb sync files` reads Originals under approved JD ID folders in the read-only
 `/vault` mount and stores their Extracted text. The image installs MarkItDown
 into `/opt/markitdown` and links it as `/usr/local/bin/markitdown`. To install it
-by hand on a host instead, run `pip install markitdown` and set
+by hand on a host instead, run `pip install 'markitdown[pdf,docx,xlsx,pptx]'`
+(plain `pip install markitdown` has no PDF or Office converters) and set
 `[files] markitdown` to the command's path. Check it once with
 `markitdown <file.docx>` before relying on the source. OCR and Docling are not
 part of this source; scans and images are listed as not indexed.

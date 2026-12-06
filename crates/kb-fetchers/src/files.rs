@@ -8,7 +8,7 @@
 //! record history.
 
 use crate::fetcher::{ready_fetch, FetchFuture, Fetcher};
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Result};
 use chrono::{DateTime, Utc};
 use kb_core::{Kind, Record, Source, SyncState};
 use pasta_common::vault::Vault;
@@ -18,7 +18,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 use tracing::warn;
 
 /// The sync-state key of the manifest of Originals seen by the last committed fetch.
@@ -40,10 +42,30 @@ pub trait Converter: Send + Sync {
     fn to_markdown(&self, path: &Path) -> Result<String>;
 }
 
+/// How long one conversion may run before it is stopped and counted as failed.
+const CONVERT_TIMEOUT: Duration = Duration::from_mins(10);
+
+/// The converter command could not be started, so no Original can be converted.
+/// This fails the whole fetch instead of marking every file `failed`, which
+/// would not be retried until each file changed.
+#[derive(Debug)]
+pub struct ConverterUnavailable(String);
+
+impl std::fmt::Display for ConverterUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ConverterUnavailable {}
+
 /// The `MarkItDown` CLI, run as `<command> <file>`. Its standard output is the
 /// Markdown. The file is passed as an argument, never through a shell.
+///
+/// A run that takes longer than the timeout is killed and counts as failed.
 pub struct MarkItDown {
     command: String,
+    timeout: Duration,
 }
 
 impl MarkItDown {
@@ -51,25 +73,73 @@ impl MarkItDown {
     pub fn new(command: impl Into<String>) -> Self {
         Self {
             command: command.into(),
+            timeout: CONVERT_TIMEOUT,
         }
+    }
+
+    /// The same command with another time limit per conversion.
+    #[must_use]
+    pub const fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
     }
 }
 
 impl Converter for MarkItDown {
     fn to_markdown(&self, path: &Path) -> Result<String> {
-        let output = Command::new(&self.command)
+        let mut child = Command::new(&self.command)
             .arg(path)
-            .output()
-            .with_context(|| format!("cannot run {}", self.command))?;
-        if !output.status.success() {
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| {
+                anyhow::Error::new(ConverterUnavailable(format!(
+                    "cannot run {}: {e}",
+                    self.command
+                )))
+            })?;
+        // Drain both pipes on their own threads so a large output cannot block the child.
+        let stdout = drain(child.stdout.take());
+        let stderr = drain(child.stderr.take());
+        let deadline = Instant::now() + self.timeout;
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                bail!(
+                    "{} timed out after {} seconds",
+                    self.command,
+                    self.timeout.as_secs()
+                );
+            }
+            thread::sleep(Duration::from_millis(20));
+        };
+        let stdout = stdout.join().unwrap_or_default();
+        let stderr = stderr.join().unwrap_or_default();
+        if !status.success() {
             bail!(
                 "{} failed: {}",
                 self.command,
-                String::from_utf8_lossy(&output.stderr).trim()
+                String::from_utf8_lossy(&stderr).trim()
             );
         }
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        Ok(String::from_utf8_lossy(&stdout).into_owned())
     }
+}
+
+/// Reads a child's pipe to the end on its own thread.
+fn drain(pipe: Option<impl Read + Send + 'static>) -> thread::JoinHandle<Vec<u8>> {
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_end(&mut bytes);
+        }
+        bytes
+    })
 }
 
 /// What became of an Original. The tag is stored in each record's tags.
@@ -178,6 +248,7 @@ impl FilesFetcher {
                         manifest.insert(rel, entry);
                         records.extend(record);
                     }
+                    Err(e) if e.is::<ConverterUnavailable>() => return Err(e),
                     Err(e) => {
                         // Keep what the last fetch knew, so an unreadable file is not removed.
                         warn!(path = %path.display(), error = %e, "files: cannot read Original, kept as it was");
@@ -282,6 +353,7 @@ impl FilesFetcher {
         }
         match self.converter.to_markdown(path) {
             Ok(markdown) => Ok((Status::Indexed, markdown)),
+            Err(e) if e.is::<ConverterUnavailable>() => Err(e),
             Err(e) => Ok((
                 Status::Failed,
                 format!("Not indexed: conversion failed: {e:#}"),
@@ -856,6 +928,52 @@ mod tests {
             .unwrap_err();
 
         assert!(error.to_string().contains("bad input"));
+    }
+
+    #[test]
+    fn hung_markitdown_is_stopped_and_counts_as_failed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("hung-markitdown");
+        fs::write(&script, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let file = dir.path().join("note.txt");
+        fs::write(&file, b"x").unwrap();
+
+        let started = Instant::now();
+        let error = MarkItDown::new(script.to_string_lossy())
+            .with_timeout(Duration::from_millis(200))
+            .to_markdown(&file)
+            .unwrap_err();
+
+        assert!(error.to_string().contains("timed out"));
+        assert!(!error.is::<ConverterUnavailable>());
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    /// A missing converter fails the fetch and remembers nothing, so the
+    /// Originals are converted once it is installed rather than left `failed`.
+    #[test]
+    fn missing_markitdown_fails_the_fetch_and_marks_nothing_failed() {
+        let tree = nas_tree();
+        let db = tempfile::tempdir().unwrap();
+        let state = state(db.path());
+        let missing = db.path().join("no-such-markitdown");
+
+        let error = FilesFetcher::new(
+            tree.path(),
+            MarkItDown::new(missing.to_string_lossy()),
+            None,
+        )
+        .read_records(&state)
+        .unwrap_err();
+        assert!(error.is::<ConverterUnavailable>());
+
+        let converter = FakeConverter::default();
+        let records = fetcher(tree.path(), &converter, None)
+            .read_records(&state)
+            .unwrap();
+        assert_eq!(status_of(by_title(&records, "report.txt")), "indexed");
     }
 
     #[test]
