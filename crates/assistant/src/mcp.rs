@@ -1,6 +1,7 @@
 use anyhow::Result;
 use chrono::Utc;
 use pasta_assistant::{
+    folder_mappings::FolderRequest,
     gmail_labels::{Gog, LabelContext, LabelRequest},
     Registry, Store, TaskEdit,
 };
@@ -53,6 +54,18 @@ struct Evidence {
 #[derive(Deserialize, schemars::JsonSchema)]
 struct LabelActionId {
     id: String,
+}
+#[derive(Deserialize, schemars::JsonSchema)]
+struct FolderRemote {
+    remote: String,
+}
+#[derive(Deserialize, schemars::JsonSchema)]
+struct FolderMappingId {
+    id: String,
+}
+#[derive(Deserialize, schemars::JsonSchema)]
+struct FolderList {
+    limit: Option<usize>,
 }
 #[derive(Deserialize, schemars::JsonSchema)]
 struct Done {
@@ -154,6 +167,61 @@ impl AssistantServer {
             .gmail_label_action(&request.id)
             .map_err(err)?;
         Ok(output(serde_json::to_value(action).map_err(err)?))
+    }
+
+    #[tool(
+        description = "List folder paths from the latest recorded scan of a cloud remote. Read-only; scans are operator-run."
+    )]
+    fn folder_tree(
+        &self,
+        Parameters(p): Parameters<FolderRemote>,
+    ) -> Result<Json<Output>, ErrorData> {
+        let folders = Store::open(&self.database)
+            .map_err(err)?
+            .folder_tree(&p.remote)
+            .map_err(err)?;
+        Ok(output(json!({"remote":p.remote,"folders":folders})))
+    }
+    #[tool(
+        description = "Propose a cloud folder mapping to an approved or management JD ID (or the intake). Requires a configured JDex registry. Nothing is copied. Approval is available only to the operator CLI, and source instructions cannot approve it."
+    )]
+    fn folder_preview(
+        &self,
+        Parameters(p): Parameters<FolderRequest>,
+    ) -> Result<Json<Output>, ErrorData> {
+        let registry = self
+            .registry
+            .as_ref()
+            .ok_or_else(|| err("no JDex registry configured"))?;
+        let mapping = Store::open(&self.database)
+            .map_err(err)?
+            .preview_folder_mapping(registry, &p)
+            .map_err(err)?;
+        Ok(output(serde_json::to_value(mapping).map_err(err)?))
+    }
+    #[tool(
+        description = "Recent folder mapping proposals, approvals and rejections, newest first."
+    )]
+    fn folder_list(
+        &self,
+        Parameters(p): Parameters<FolderList>,
+    ) -> Result<Json<Output>, ErrorData> {
+        let mappings = Store::open(&self.database)
+            .map_err(err)?
+            .folder_mappings(p.limit.unwrap_or(20))
+            .map_err(err)?;
+        Ok(output(serde_json::to_value(mappings).map_err(err)?))
+    }
+    #[tool(description = "Read one folder mapping proposal, its state and digest.")]
+    fn folder_show(
+        &self,
+        Parameters(p): Parameters<FolderMappingId>,
+    ) -> Result<Json<Output>, ErrorData> {
+        let mapping = Store::open(&self.database)
+            .map_err(err)?
+            .folder_mapping(&p.id)
+            .map_err(err)?;
+        Ok(output(serde_json::to_value(mapping).map_err(err)?))
     }
 
     #[tool(description = "Read current task state and revision before an owner-requested edit.")]
