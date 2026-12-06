@@ -8,6 +8,7 @@ use kb_core::Record;
 use kb_fetchers::assistant::AssistantFetcher;
 use kb_fetchers::calendar::CalendarFetcher;
 use kb_fetchers::fetcher::Fetcher;
+use kb_fetchers::files::{FilesFetcher, MarkItDown};
 use kb_fetchers::gdocs::GdocsFetcher;
 use kb_fetchers::git::GitFetcher;
 use kb_fetchers::gitlab::GitLabFetcher;
@@ -129,6 +130,7 @@ impl SourceRegistry {
                 .default_sync()
                 .replay(),
             SourceEntry::new("gmail-evidence", GmailReplay).replay(),
+            SourceEntry::new("files", files_fetcher(&config.files)),
         ])
     }
 
@@ -154,11 +156,23 @@ impl SourceRegistry {
     }
 }
 
+/// The `files` fetcher from `[files]`. An empty `markitdown` uses the PATH
+/// command, and `max_bytes` of zero means no size limit.
+fn files_fetcher(settings: &pasta_common::config::FilesConfig) -> FilesFetcher {
+    let command = if settings.markitdown.is_empty() {
+        "markitdown"
+    } else {
+        settings.markitdown.as_str()
+    };
+    let max_bytes = (settings.max_bytes > 0).then_some(settings.max_bytes);
+    FilesFetcher::new(&settings.root, MarkItDown::new(command), max_bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use kb_core::SyncState;
-    use pasta_common::config::RepoEntry;
+    use pasta_common::config::{FilesConfig, RepoEntry};
     use std::process::Command;
 
     /// A repository with one commit, so a `git` entry built from a config that
@@ -251,6 +265,43 @@ mod tests {
         let mut scheduled = all_sources().names(|e| e.scheduled);
         scheduled.sort_unstable();
         assert_eq!(config_names, scheduled);
+    }
+
+    /// `files` runs only when asked by name: it is not in the default or the
+    /// scheduled set, so an unconfigured NAS root never runs on its own.
+    #[test]
+    fn files_source_is_registered_but_not_swept_into_default_runs() {
+        let registry = all_sources();
+        let entry = registry.get("files").expect("files is registered");
+        assert!(!entry.default);
+        assert!(!entry.scheduled);
+        assert!(!entry.replay);
+        assert!(entry.feed.is_none());
+    }
+
+    #[tokio::test]
+    async fn files_fetcher_reads_its_root_from_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("nas");
+        std::fs::create_dir(&root).unwrap();
+        let config = AppConfig {
+            files: FilesConfig {
+                root: root.to_string_lossy().into_owned(),
+                ..FilesConfig::default()
+            },
+            ..AppConfig::default()
+        };
+        let registry =
+            SourceRegistry::from_config(&config, Vault::new(dir.path().join("vault")), 30);
+        let state = SyncState::open(&kb_core::KbConfig {
+            data_dir: dir.path().join("kb"),
+        })
+        .unwrap();
+
+        // The root holds no JDex registry, so the fetch fails, which shows the
+        // configured root was used rather than skipped.
+        let entry = registry.get("files").expect("files is registered");
+        assert!(entry.fetcher.fetch(&state).await.is_err());
     }
 
     #[test]

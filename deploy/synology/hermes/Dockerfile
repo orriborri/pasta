@@ -10,3 +10,8 @@ RUN cargo build --locked --release -p pasta-assistant -p kb-cli -p kb-mcp
 FROM ${HERMES_IMAGE}
 COPY --from=build /app/target/release/pasta-assistant /app/target/release/kb /app/target/release/kb-mcp /usr/local/bin/
 # Keep upstream /init entrypoint and its privilege drop.
+# MarkItDown converts Originals for the `files` source (`[files] markitdown`).
+# Needs python3 with venv support in the upstream image; unverified here.
+RUN python3 -m venv /opt/markitdown \
+ && /opt/markitdown/bin/pip install --no-cache-dir markitdown \
+ && ln -s /opt/markitdown/bin/markitdown /usr/local/bin/markitdown

@@ -70,3 +70,13 @@ response latency, tool configuration, and observed failures for both candidates.
 Live Telegram authorization, NAS permissions, composite image build, and runtime
 selection are unverified here. Voice, calendar, Gmail labels, physical filing,
 cockpit and outl remain later milestones from spec #5.
+
+## NAS files source (MarkItDown)
+
+`kb sync files` reads Originals under approved JD ID folders in the read-only
+`/vault` mount and stores their Extracted text. The image installs MarkItDown
+into `/opt/markitdown` and links it as `/usr/local/bin/markitdown`. To install it
+by hand on a host instead, run `pip install markitdown` and set
+`[files] markitdown` to the command's path. Check it once with
+`markitdown <file.docx>` before relying on the source. OCR and Docling are not
+part of this source; scans and images are listed as not indexed.

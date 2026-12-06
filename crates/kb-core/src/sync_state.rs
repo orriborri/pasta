@@ -7,11 +7,21 @@ use crate::KbConfig;
 
 type CursorWindow = (String, String, String);
 
+/// A staged `meta` write: key, then value.
+type StagedMeta = (String, String);
+
+/// Staged fetch writes, committed together after the fetched records are saved.
+#[derive(Default)]
+struct Staged {
+    windows: Vec<CursorWindow>,
+    meta: Vec<StagedMeta>,
+}
+
 /// SQLite-backed sync state: cursors per channel, content hashes per record, locked model name.
 /// Thread-safe via `Mutex` wrapping the connection.
 pub struct SyncState {
     conn: Mutex<Connection>,
-    staged_windows: Option<Mutex<Vec<CursorWindow>>>,
+    staged: Option<Mutex<Staged>>,
 }
 
 // SAFETY: Connection is only accessed through Mutex, ensuring exclusive access.
@@ -48,7 +58,7 @@ impl SyncState {
         )?;
         Ok(Self {
             conn: Mutex::new(conn),
-            staged_windows: None,
+            staged: None,
         })
     }
 
@@ -59,11 +69,12 @@ impl SyncState {
     /// Returns an error if the database cannot be opened.
     pub fn open_staged(config: &KbConfig) -> Result<Self> {
         let mut state = Self::open(config)?;
-        state.staged_windows = Some(Mutex::new(Vec::new()));
+        state.staged = Some(Mutex::new(Staged::default()));
         Ok(state)
     }
 
-    /// Commit staged fetch cursors together, after source records are durable.
+    /// Commit staged fetch cursors and metadata together, after source records
+    /// are durable.
     ///
     /// # Errors
     /// Returns an error if the database transaction fails.
@@ -71,13 +82,13 @@ impl SyncState {
     /// # Panics
     /// Panics if a state mutex is poisoned.
     pub fn commit_windows(&self) -> Result<()> {
-        let Some(windows) = &self.staged_windows else {
+        let Some(staged) = &self.staged else {
             return Ok(());
         };
-        let mut windows = windows.lock().unwrap();
+        let mut staged = staged.lock().unwrap();
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
-        for (channel, oldest, newest) in windows.iter() {
+        for (channel, oldest, newest) in &staged.windows {
             tx.execute(
                 "INSERT INTO cursors (channel_id, newest_ts, oldest_ts) VALUES (?1, ?2, ?3)
                  ON CONFLICT(channel_id) DO UPDATE SET
@@ -86,10 +97,50 @@ impl SyncState {
                 rusqlite::params![channel, newest, oldest],
             )?;
         }
+        for (key, value) in &staged.meta {
+            tx.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+                rusqlite::params![key, value],
+            )?;
+        }
         tx.commit()?;
         drop(conn);
-        windows.clear();
-        drop(windows);
+        *staged = Staged::default();
+        drop(staged);
+        Ok(())
+    }
+
+    /// The saved `meta` value under `key`, if any.
+    ///
+    /// # Panics
+    /// Panics if the connection mutex is poisoned.
+    pub fn meta(&self, key: &str) -> Option<String> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
+            row.get(0)
+        })
+        .ok()
+    }
+
+    /// Save `value` under `key` in `meta`. On a staged state the write waits for
+    /// [`SyncState::commit_windows`], so a failed fetch saves nothing.
+    ///
+    /// # Errors
+    /// Returns error if the database write fails.
+    ///
+    /// # Panics
+    /// Panics if the connection mutex is poisoned.
+    pub fn set_meta(&self, key: &str, value: &str) -> Result<()> {
+        if let Some(staged) = &self.staged {
+            staged.lock().unwrap().meta.push((key.into(), value.into()));
+            return Ok(());
+        }
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+            rusqlite::params![key, value],
+        )?;
+        drop(conn);
         Ok(())
     }
 
@@ -115,11 +166,12 @@ impl SyncState {
     /// # Panics
     /// Panics if the connection mutex is poisoned.
     pub fn update_window(&self, channel_id: &str, oldest_ts: &str, newest_ts: &str) -> Result<()> {
-        if let Some(windows) = &self.staged_windows {
-            windows
-                .lock()
-                .unwrap()
-                .push((channel_id.into(), oldest_ts.into(), newest_ts.into()));
+        if let Some(staged) = &self.staged {
+            staged.lock().unwrap().windows.push((
+                channel_id.into(),
+                oldest_ts.into(),
+                newest_ts.into(),
+            ));
             return Ok(());
         }
         let conn = self.conn.lock().unwrap();

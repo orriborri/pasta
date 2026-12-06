@@ -114,6 +114,7 @@ pub struct AppConfig {
     pub gog: GogConfig,
     pub kb: KbSection,
     pub trello: TrelloConfig,
+    pub files: FilesConfig,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -176,6 +177,31 @@ pub struct KbSection {
     pub internal_slack: bool,
 }
 
+/// The NAS file-tree source. Files are read from `root`, which must hold the
+/// JDex registry (`jdex-registry.json`) at its top. Only folders whose JD ID is
+/// approved there are read.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct FilesConfig {
+    /// The read-only JDex tree on the NAS. Empty disables the source.
+    pub root: String,
+    /// The MarkItDown command, run as `<markitdown> <file>`. Empty uses `markitdown` from PATH.
+    pub markitdown: String,
+    /// Files larger than this many bytes are listed as unsupported, not converted.
+    /// Zero means no limit.
+    pub max_bytes: u64,
+}
+
+impl Default for FilesConfig {
+    fn default() -> Self {
+        Self {
+            root: String::new(),
+            markitdown: "markitdown".to_string(),
+            max_bytes: 0,
+        }
+    }
+}
+
 /// Trello board sync. Credentials come from here or, when empty, from the
 /// `TRELLO_API_KEY` / `TRELLO_TOKEN` / `TRELLO_BOARD_ID` environment variables —
 /// prefer the env vars, since `config.toml` is plaintext on disk.
@@ -231,6 +257,7 @@ impl Default for AppConfig {
             gog: GogConfig::default(),
             kb: KbSection::default(),
             trello: TrelloConfig::default(),
+            files: FilesConfig::default(),
         }
     }
 }
