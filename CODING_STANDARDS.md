@@ -9,3 +9,4 @@ Judgement calls the reviewer enforces. Mechanical rules live in CI (`cargo fmt`,
 - **Nothing switches off silently.** When a change disables a feature until later work lands, the code logs a warning saying what is off and why, and the PR body lists it.
 - **Secrets never print.** A type holding an API key, token or password implements `Debug` by hand and redacts the secret; it never derives `Debug`.
 - **Tests stay off real data.** Tests use temporary directories and fake or local adapters. They never read the user's config or data directory, and never reach a network service.
+- **Replacements keep implicit duties.** When code replaces older code (a refactor, a new helper, an in-place clear instead of a delete), the PR checks what the old code did as a side effect, such as upgrading an on-disk schema, creating directories or ordering writes, and keeps or deliberately drops each one.
