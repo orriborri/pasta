@@ -34,7 +34,7 @@ impl Gog {
             command.arg("--readonly");
         }
         command.args(args).kill_on_drop(true);
-        let output = tokio::time::timeout(Duration::from_secs(120), command.output())
+        let output = tokio::time::timeout(Duration::from_mins(2), command.output())
             .await
             .context("gog label operation timed out")??;
         if !output.status.success() {

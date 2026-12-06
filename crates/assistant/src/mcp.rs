@@ -1,4 +1,3 @@
-#![allow(clippy::unused_async_trait_impl)]
 use anyhow::Result;
 use chrono::Utc;
 use pasta_assistant::{

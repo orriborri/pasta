@@ -175,7 +175,7 @@ fn get_changes_pages_stably_with_opaque_cursor() {
     assert_eq!(first.records.len(), 1);
     assert!(first.has_more);
     assert_eq!(first.records[0].record_id, "git-repo-abc");
-    let cursor = first.next_cursor.clone().expect("first page has cursor");
+    let cursor = first.next_cursor.expect("first page has cursor");
 
     let second = kb_query::get_changes(&tc.config, Some(&cursor), None, 10).unwrap();
     assert_eq!(second.records.len(), 1);
