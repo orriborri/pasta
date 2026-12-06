@@ -28,6 +28,14 @@ _Avoid_: inbox (alone), unsorted, 0. Inbox
 A **JDex registry** entry that Pasta has suggested but a human has not yet approved. Nothing is filed under it.
 _Avoid_: draft ID, auto ID
 
+**Original**:
+A file as it is kept on the NAS, filed under its **JD ID**. Pasta reads **Originals** but never changes them.
+_Avoid_: source file, master copy
+
+**Folder mapping**:
+An approved pairing of a cloud folder with one **JD ID**, so every file in that folder is filed there during migration.
+_Avoid_: rule, route
+
 **Status**:
 Whether a note or task is open, active, waiting, done and so on, recorded as a property of the note rather than by where it is filed.
 _Avoid_: PARA bucket, project folder
