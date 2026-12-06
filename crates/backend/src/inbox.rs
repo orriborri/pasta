@@ -27,7 +27,7 @@ use crate::util::log;
 pub async fn process(days: i64) -> anyhow::Result<()> {
     let config = pasta_common::config::kb_config();
     let store = ParquetStore::new(&config);
-    let all_records = store.read_all()?;
+    let all_records = store.read_current()?;
 
     // Filter to records within the specified days
     let cutoff = chrono::Utc::now() - Duration::days(days);
