@@ -10,6 +10,7 @@ How an agent implements one GitHub ticket in this repo.
 ## Crate map
 
 - `pasta-assistant` (`crates/assistant`): capture and attention tools, reviewed Gmail label actions, its own MCP server and SQLite store. Keeps its dependencies small: no `kb-*` or `pasta-common`.
+- `pasta-gmail-evidence` (`crates/gmail-evidence`): the retained Gmail evidence format. Typed manifests, checksums, writing (`kb-fetchers`), reading a message's version and identity (`pasta-assistant`), and the one evidence-directory lookup. Few dependencies, and no `kb-*` or `pasta-common`.
 - `pasta-backend` (`crates/backend`): the daemon. Scheduler, fetch cycle, vault jobs, Trello sync, and socket commands (`Command::*` in `pasta-common`'s IPC). The old TUI crate is gone; "TUI" in older tickets means these socket commands.
 - `pasta-common`: config (`PASTA_CONFIG`), `Vault` (JD layout and roles), `note` (frontmatter), IPC types, `test_util`.
 - `kb-core`: `Record`, `Source`, `SyncState`.

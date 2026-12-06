@@ -363,3 +363,94 @@ fn mailbox_lists_project_individual_people_without_changing_original_headers() {
     assert_eq!(partial.participants, record.participants);
     assert!(partial.tags.contains(&"participants:partial".into()));
 }
+
+struct RoundTripMailbox {
+    content_version: String,
+}
+impl pasta_assistant::gmail_labels::Provider for RoundTripMailbox {
+    fn snapshot(
+        &self,
+        _account: &str,
+        _message: &str,
+    ) -> impl std::future::Future<Output = Result<pasta_assistant::gmail_labels::Snapshot>> + Send
+    {
+        use pasta_assistant::gmail_labels::{Label, Snapshot};
+        std::future::ready(Ok(Snapshot {
+            content_version: self.content_version.clone(),
+            label_ids: vec!["INBOX".into()],
+            labels: vec![
+                Label {
+                    id: "INBOX".into(),
+                    name: "INBOX".into(),
+                    kind: "system".into(),
+                },
+                Label {
+                    id: "Label_9".into(),
+                    name: "JDex/41.13".into(),
+                    kind: "user".into(),
+                },
+            ],
+        }))
+    }
+    fn modify(
+        &self,
+        _account: &str,
+        _message: &str,
+        _add: &[String],
+        _remove: &[String],
+    ) -> impl std::future::Future<Output = Result<()>> + Send {
+        std::future::ready(Ok(()))
+    }
+}
+
+#[tokio::test]
+async fn evidence_the_fetcher_writes_passes_the_assistant_check() {
+    let root = tempfile::tempdir().unwrap();
+    let mut full = full_message("a1", "original body");
+    // Text only: this test has no attachment blobs to retain.
+    full["message"]["payload"]["parts"]
+        .as_array_mut()
+        .unwrap()
+        .truncate(1);
+    let record = message_to_record(
+        "owner@example.com",
+        "a1",
+        &["Invoices".into()],
+        full.clone(),
+    )
+    .unwrap();
+    let record_id = record.id.clone();
+    let store = attachments::EvidenceStore::open(root.path()).unwrap();
+    store.finish(record, vec![]).unwrap();
+
+    let registry = root.path().join("registry.json");
+    std::fs::write(
+        &registry,
+        r#"{"entries":[{"jd_id":"41.13","label":"Training","gmail_label":true,"state":"approved"}]}"#,
+    )
+    .unwrap();
+    let context = pasta_assistant::gmail_labels::LabelContext {
+        registry,
+        evidence_dir: root.path().into(),
+    };
+    let request = pasta_assistant::gmail_labels::LabelRequest {
+        request_key: "round-trip-1".into(),
+        account: "owner@example.com".into(),
+        message_id: "a1".into(),
+        evidence_record_id: record_id,
+        jd_id: "41.13".into(),
+        rationale: "Round trip from the fetcher to the assistant".into(),
+    };
+    let mailbox = RoundTripMailbox {
+        content_version: pasta_gmail_evidence::message_version(&full, "a1").unwrap(),
+    };
+    let mut assistant =
+        pasta_assistant::Store::open(&root.path().join("assistant.sqlite")).unwrap();
+
+    let action = assistant
+        .preview_gmail_label(&context, &request, &mailbox)
+        .await
+        .unwrap();
+
+    assert_eq!(action.plan.source_version, mailbox.content_version);
+}

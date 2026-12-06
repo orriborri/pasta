@@ -2,15 +2,12 @@
 use crate::{Registry, Store};
 use anyhow::{bail, Context, Result};
 use chrono::Utc;
+use pasta_gmail_evidence::{message_version, read_retained_message};
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::{
-    collections::HashSet,
-    future::Future,
-    path::{Path, PathBuf},
-};
+use std::{collections::HashSet, future::Future, path::PathBuf};
 
 mod backfill;
 mod gog;
@@ -557,58 +554,11 @@ fn valid_id(id: &str) -> Result<()> {
     Ok(())
 }
 fn evidence_version(context: &LabelContext, request: &LabelRequest) -> Result<String> {
-    let source = retained_source(&context.evidence_dir, &request.evidence_record_id)?;
-    if source["account"] != request.account || source["message_id"] != request.message_id {
+    let source = read_retained_message(&context.evidence_dir, &request.evidence_record_id)?;
+    if source.account != request.account || source.message_id != request.message_id {
         bail!("evidence belongs to a different account or message");
     }
-    message_version(&source["full_message"], &request.message_id)
-}
-/// Read one retained Gmail message and verify its identity, checksum and schema.
-fn retained_source(evidence_dir: &Path, record_id: &str) -> Result<Value> {
-    let suffix = record_id
-        .strip_prefix("gmail-message-")
-        .context("expected retained Gmail message record ID")?;
-    if suffix.len() != 64
-        || !suffix.bytes().all(|b| b.is_ascii_hexdigit())
-        || !evidence_dir.is_absolute()
-    {
-        bail!("invalid retained Gmail evidence reference or root");
-    }
-    let manifest: Value = serde_json::from_slice(&std::fs::read(
-        evidence_dir
-            .join("messages")
-            .join(format!("{record_id}.json")),
-    )?)?;
-    let body_json = manifest["message"]["content"]
-        .as_str()
-        .context("missing retained message content")?;
-    if manifest["version"] != 1
-        || manifest["message"]["id"] != record_id
-        || manifest["message"]["source"] != "gmail"
-        || manifest["message"]["kind"] != "message"
-        || hash(body_json.as_bytes()) != suffix
-    {
-        bail!("retained message identity/checksum mismatch");
-    }
-    let source: Value = serde_json::from_str(body_json)?;
-    if source["schema"] != "pasta.gmail.evidence.v1" {
-        bail!("unsupported retained Gmail evidence schema");
-    }
-    Ok(source)
-}
-fn message_version(full: &Value, expected: &str) -> Result<String> {
-    let mut message = full["message"]
-        .as_object()
-        .context("missing full Gmail message")?
-        .clone();
-    if message.get("id").and_then(Value::as_str) != Some(expected)
-        || !message.get("payload").is_some_and(Value::is_object)
-    {
-        bail!("wrong/incomplete Gmail message");
-    }
-    message.remove("labelIds");
-    message.remove("historyId");
-    Ok(hash(&serde_json::to_vec(&message)?))
+    message_version(&source.full_message, &request.message_id)
 }
 fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))

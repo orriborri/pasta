@@ -1,0 +1,16 @@
+[package]
+name = "pasta-gmail-evidence"
+version = "0.1.0"
+edition = "2021"
+
+# Shared by kb-fetchers (writes retained Gmail evidence) and pasta-assistant (reads it).
+# Keep this list short: pasta-assistant depends on it, and it must not pull in kb-* or pasta-common.
+[dependencies]
+anyhow = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tempfile = "3"
+
+[lints]
+workspace = true
