@@ -74,6 +74,37 @@ within this namespace. The Gmail request sends only the explicit ID delta; it ne
 replaces the full label list. The inspected gog CLI resolves label names too, so
 the adapter only accepts canonical uppercase `Label_...` user IDs for writes.
 
+## Two-year backfill in reviewed batches
+
+`labels backfill` walks retained Gmail evidence from the window (default `2y`) and
+starts a batch of up to `--batch-size` messages (default 20) that have no `JDex/`
+label, no existing proposal and no place in another batch. Only the message IDs and
+evidence record IDs are printed; the agent classifies them and sends proposals back
+to the same batch. Each proposal goes through the normal preview, so the same
+registry, evidence and label checks apply.
+
+```sh
+pasta-assistant --database /data/assistant.sqlite labels backfill --since 2y \
+  --batch-size 20 --evidence-dir /evidence/gmail
+pasta-assistant --database /data/assistant.sqlite labels backfill --batch BATCH_ID \
+  --registry /vault/jdex-registry.json --evidence-dir /evidence/gmail <<'JSON'
+[{"request_key":"backfill-msg-1-v1","account":"owner@example.com","message_id":"NATIVE_MESSAGE_ID","evidence_record_id":"gmail-message-RETAINED_HASH","jd_id":"41.13","rationale":"Suggested training-plan classification; owner must review."}]
+JSON
+pasta-assistant --database /data/assistant.sqlite labels approve-batch BATCH_ID --digest BATCH_DIGEST
+```
+
+Candidates that get no proposal (unknown or low-confidence) receive no label and
+are listed as `unclassified` in the batch for review. The batch digest covers every
+proposal's ID, plan digest and state, so changing or rejecting any of them makes an
+old digest stale. `approve-batch` approves the open proposals and skips rejected
+ones; each approval still checks its own digest. Applying remains one
+`labels apply` per action.
+
+Progress is resumable. A stopped run is finished by sending the remaining
+proposals to the same `--batch`, not by scanning again. A window cursor moves past
+each full batch, and a message already in a batch is never offered again. Nothing
+here archives, trashes or deletes mail.
+
 ## Unknown outcomes and recovery
 
 A successful command is not proof of success. Read-back verifies the exact label
@@ -143,5 +174,5 @@ The provider contract was inspected in gogcli commit
 `gmail_labels.go` and `gmail_labels_utils.go`).
 
 No live mailbox mutation, NAS deployment or runtime authorization trial was done
-here. Bulk classification, label creation, historical Gmail synchronization and a
-review cockpit remain separate slices. This does not close the overall spec #5.
+here. Batch backfill over two years is covered above. Label creation, further
+historical Gmail synchronization and a review cockpit remain separate slices. This does not close the overall spec #5.
