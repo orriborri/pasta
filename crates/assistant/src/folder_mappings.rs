@@ -292,7 +292,9 @@ impl Store {
     /// # Errors
     /// Returns an error for unknown mappings or corrupt plans.
     pub fn folder_mapping(&self, id: &str) -> Result<FolderMapping> {
-        self.folder_schema()?;
+        if !self.folder_tables_exist()? {
+            bail!("unknown folder mapping");
+        }
         read_mapping(&self.0, id)
     }
 

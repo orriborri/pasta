@@ -38,7 +38,10 @@ impl Rclone {
             .context("rclone folder listing timed out")?
             .with_context(|| format!("could not start {}", self.executable.display()))?;
         if !output.status.success() {
-            bail!("rclone folder listing failed ({})", output.status);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let tail: String = stderr.trim().chars().rev().take(2000).collect();
+            let tail: String = tail.chars().rev().collect();
+            bail!("rclone folder listing failed ({}): {tail}", output.status);
         }
         Ok(output.stdout)
     }

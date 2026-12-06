@@ -295,3 +295,57 @@ fn rejected_mappings_cannot_be_approved_and_every_change_is_an_event() {
         .collect();
     assert_eq!(events, ["preview", "rejected"]);
 }
+
+#[test]
+fn read_paths_on_a_fresh_store_create_no_folder_tables() {
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    assert!(store.folder_tree("nas").unwrap().is_empty());
+    assert!(store.folder_mappings(20).unwrap().is_empty());
+    assert!(store.folder_mapping("missing").is_err());
+    assert!(store.folder_mapping_for("nas", "Photos").unwrap().is_none());
+    assert!(store.folder_events().unwrap().is_empty());
+    assert!(!store.folder_tables_exist().unwrap());
+}
+
+#[test]
+fn lsjson_parser_keeps_delimiters_and_unicode_inside_names() {
+    let json = r#"[{"Name":"a:b","Path":"Docs/a:b \"q\" ／ é","PathX":"ignored","IsDir":true}]"#;
+    assert_eq!(
+        parse_lsjson(json.as_bytes()).unwrap(),
+        ["Docs/a:b \"q\" ／ é"]
+    );
+    // Duplicate and differently-slashed paths collapse to one canonical path.
+    assert_eq!(
+        parse_lsjson(br#"[{"Path":"Docs/"},{"Path":"Docs"}]"#).unwrap(),
+        ["Docs"]
+    );
+}
+
+#[tokio::test]
+async fn failed_rclone_reports_its_stderr() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let failing = fixture.fake_rclone(
+        "import sys\nsys.stderr.write('didn\\'t find section in config file')\nsys.exit(1)\n",
+    );
+    let error = store.scan_folders("nas", &failing).await.unwrap_err();
+    assert!(
+        format!("{error:#}").contains("didn't find section"),
+        "{error:#}"
+    );
+}
+
+#[tokio::test]
+async fn remote_names_that_look_like_flags_never_reach_rclone() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let rclone = fixture.fake_rclone("import sys\nsys.exit(9)\n");
+    for remote in ["-v", "--config=/x", "a:b", "a/b", ""] {
+        let error = store.scan_folders(remote, &rclone).await.unwrap_err();
+        assert!(
+            error.to_string().contains("remote must be"),
+            "{remote}: {error}"
+        );
+    }
+}
