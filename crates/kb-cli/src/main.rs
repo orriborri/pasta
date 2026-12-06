@@ -1,10 +1,10 @@
 use anyhow::Result;
-use axum::{extract::Query, routing::get, Json, Router};
+use axum::{extract::Query, http::StatusCode, routing::get, Json, Router};
 use clap::{Parser, Subcommand};
 use kb_core::{KbConfig, Record};
-use kb_storage::{hybrid_search, Embedder, ParquetStore};
+use kb_storage::{Embedder, ParquetStore};
 use kb_sync::indexer::RebuildScope;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::sync::Arc;
 
 #[derive(Parser)]
@@ -283,19 +283,32 @@ const fn default_limit() -> usize {
     10
 }
 
-#[derive(Serialize)]
-struct SearchResponse {
-    results: Vec<SearchHit>,
-}
-
-#[derive(Serialize)]
-struct SearchHit {
-    id: String,
-    source: String,
-    title: String,
-    content: String,
-    created_at: String,
-    score: f32,
+/// The `/search` JSON body for a kb-query search. Field names are the HTTP
+/// contract. `degraded` is present only when the vector half failed. A search
+/// that failed outright is a 500, never an empty result.
+fn search_body(
+    outcome: Result<kb_query::SearchOutcome>,
+) -> std::result::Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let outcome = outcome.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
+    let results: Vec<serde_json::Value> = outcome
+        .hits
+        .into_iter()
+        .map(|h| {
+            serde_json::json!({
+                "id": h.record_id,
+                "source": h.source,
+                "title": h.title,
+                "content": h.content,
+                "created_at": h.created_at,
+                "score": h.score,
+            })
+        })
+        .collect();
+    let mut body = serde_json::json!({ "results": results });
+    if let Some(reason) = outcome.degraded {
+        body["degraded"] = serde_json::Value::String(reason);
+    }
+    Ok(Json(body))
 }
 
 fn cmd_entity(config: &KbConfig, entity: &str, json: bool) -> Result<()> {
@@ -430,27 +443,12 @@ async fn cmd_serve(config: &KbConfig, port: u16) -> Result<()> {
                 let cfg = cfg.clone();
                 let embedder = Arc::clone(&embedder);
                 async move {
-                    let results = hybrid_search(&cfg, embedder, &q.q, q.limit)
-                        .await
-                        .unwrap_or_default();
-                    let hits: Vec<SearchHit> = results
-                        .into_iter()
-                        .filter(|r| {
-                            if let Some(ref src) = q.source {
-                                return r.source == *src;
-                            }
-                            true
-                        })
-                        .map(|r| SearchHit {
-                            id: r.id,
-                            source: r.source,
-                            title: r.title,
-                            content: r.content,
-                            created_at: r.created_at,
-                            score: r.score,
-                        })
-                        .collect();
-                    Json(SearchResponse { results: hits })
+                    let filter = kb_query::SearchFilter {
+                        source: q.source.clone(),
+                        ..kb_query::SearchFilter::default()
+                    };
+                    let outcome = kb_query::search(&cfg, embedder, &q.q, &filter, q.limit).await;
+                    search_body(outcome)
                 }
             }),
         )
@@ -461,4 +459,62 @@ async fn cmd_serve(config: &KbConfig, port: u16) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::StatusCode;
+
+    fn hit(id: &str, source: &str) -> kb_query::SearchHit {
+        kb_query::SearchHit {
+            record_id: id.to_string(),
+            source: source.to_string(),
+            title: format!("title {id}"),
+            snippet: "snippet".to_string(),
+            url: format!("https://example/{id}"),
+            created_at: "2026-01-01T12:00:00+00:00".to_string(),
+            score: 0.5,
+            content: format!("full content of {id}"),
+        }
+    }
+
+    #[test]
+    fn search_body_keeps_the_response_field_names_and_omits_degraded_when_unset() {
+        let outcome = kb_query::SearchOutcome {
+            hits: vec![hit("r1", "slack")],
+            degraded: None,
+        };
+        let body = search_body(Ok(outcome)).unwrap().0;
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "results": [{
+                    "id": "r1",
+                    "source": "slack",
+                    "title": "title r1",
+                    "content": "full content of r1",
+                    "created_at": "2026-01-01T12:00:00+00:00",
+                    "score": 0.5
+                }]
+            })
+        );
+    }
+
+    #[test]
+    fn search_body_reports_a_degraded_search_and_keeps_its_hits() {
+        let outcome = kb_query::SearchOutcome {
+            hits: vec![hit("r1", "vault")],
+            degraded: Some("semantic search unavailable".to_string()),
+        };
+        let body = search_body(Ok(outcome)).unwrap().0;
+        assert_eq!(body["degraded"], "semantic search unavailable");
+        assert_eq!(body["results"][0]["id"], "r1");
+    }
+
+    #[test]
+    fn search_body_returns_an_error_status_when_search_fails() {
+        let (status, _) = search_body(Err(anyhow::anyhow!("text index unreadable"))).unwrap_err();
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    }
 }
