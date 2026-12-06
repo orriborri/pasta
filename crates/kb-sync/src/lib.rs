@@ -192,18 +192,15 @@ async fn index_with_vault_writes(
     // records. Hashes describe completed indexes, never merely attempted writes.
     let state = SyncState::open(&config)?;
     let mounted_vault_root = vault.root().exists().then(|| vault.root());
-    let current: Vec<_> = parquet
-        .read_current()?
+    let corpus = parquet.snapshot()?;
+    let current: Vec<_> = corpus
+        .current(None, None)
         .into_iter()
         .filter(|record| !is_removed_vault_note(record, mounted_vault_root))
         .collect();
     let active_ids: std::collections::HashSet<_> =
         current.iter().map(|record| record.id.clone()).collect();
-    let retired: Vec<_> = parquet
-        .read_latest()?
-        .into_iter()
-        .filter(|record| !active_ids.contains(&record.id))
-        .collect();
+    let retired = corpus.retired(&active_ids);
     let all_records = kb_pipeline::prepare_evidence(current, &vault);
 
     // Entity management
@@ -267,7 +264,7 @@ pub async fn run(sources: &[&str], embedder: Arc<Embedder>) -> Result<usize> {
 /// Returns error if the records cannot be read or any index write fails.
 pub async fn rebuild(scope: RebuildScope, embedder: Arc<Embedder>) -> Result<RebuildReport> {
     let config = pasta_common::config::kb_config();
-    let records = ParquetStore::new(&config).read_current()?;
+    let records = ParquetStore::new(&config).current(None, None)?;
     info!(count = records.len(), "records read from parquet");
     if records.is_empty() {
         return Ok(RebuildReport {
@@ -659,7 +656,7 @@ mod tests {
         let state = SyncState::open_staged(&config).unwrap();
         state.update_window("channel", "1", "2").unwrap();
         fs::write(config.raw_dir(), "a file blocks the raw directory").unwrap();
-        assert!(ParquetStore::new(&config).read_latest().is_err());
+        assert!(ParquetStore::new(&config).current(None, None).is_err());
         drop(state); // failed source drops its staged cursors
         assert!(SyncState::open(&config)
             .unwrap()

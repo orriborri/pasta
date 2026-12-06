@@ -19,7 +19,7 @@ type ActivityItem = (String, String, Vec<String>);
 /// The current version of each record in the store. Read errors are ignored,
 /// as the daily note has always done.
 fn current_records(store: &ParquetStore) -> Vec<Record> {
-    store.read_current().unwrap_or_default()
+    store.current(None, None).unwrap_or_default()
 }
 
 /// `(source, summary)` for each feed-source record created on `today`, once per record.

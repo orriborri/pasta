@@ -1,5 +1,5 @@
 //! Reproduces `STORAGE_EVIDENCE.md` §6.3 (Tantivy-only vs hybrid latency/quality)
-//! and §6.4 (full-corpus `read_all` cost) against the configured kb store.
+//! and §6.4 (full-corpus read cost) against the configured kb store.
 //!
 //! This is a measurement harness, NOT a test: it reads the live `~/.kb` store,
 //! so its numbers depend on the local corpus and are deliberately not asserted
@@ -85,12 +85,12 @@ async fn main() -> anyhow::Result<()> {
         );
     }
 
-    // §6.4: full-corpus read_all, no caching / no file-level pushdown. Run 0 is
+    // §6.4: full-corpus read, no caching / no file-level pushdown. Run 0 is
     // cold-ish (whatever the OS page cache holds); later runs are warm.
-    println!("\n§6.4  ParquetStore::read_all  (run 0 = cold, 1.. = warm)");
+    println!("\n§6.4  ParquetStore::current over the full corpus  (run 0 = cold, 1.. = warm)");
     for i in 0..4 {
         let r0 = Instant::now();
-        let n = ParquetStore::new(&config).read_all()?.len();
+        let n = ParquetStore::new(&config).current(None, None)?.len();
         println!("  run {i}: {n} records in {:.1} ms", ms_since(r0));
     }
 

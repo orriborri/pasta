@@ -44,6 +44,64 @@ pub enum Kind {
     Event,
 }
 
+/// The one string mapping for [`Kind`]: the tag used in Parquet, in query
+/// results and in the MCP output.
+const KIND_TAGS: [(Kind, &str); 6] = [
+    (Kind::Message, "message"),
+    (Kind::Thread, "thread"),
+    (Kind::Issue, "issue"),
+    (Kind::Commit, "commit"),
+    (Kind::Doc, "doc"),
+    (Kind::Event, "event"),
+];
+
+impl Kind {
+    /// The stable tag for this kind, such as `"commit"`.
+    #[must_use]
+    pub fn as_tag(self) -> &'static str {
+        KIND_TAGS
+            .iter()
+            .find(|(kind, _)| *kind == self)
+            .map_or("message", |(_, tag)| tag)
+    }
+
+    /// The kind with this tag, or `None` when the tag is unknown.
+    #[must_use]
+    pub fn from_tag(tag: &str) -> Option<Self> {
+        KIND_TAGS
+            .iter()
+            .find(|(_, known)| *known == tag)
+            .map(|(kind, _)| *kind)
+    }
+}
+
+impl std::fmt::Display for Kind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_tag())
+    }
+}
+
+#[cfg(test)]
+mod kind_tests {
+    use super::Kind;
+
+    #[test]
+    fn kind_tags_round_trip_through_display_and_from_tag() {
+        for kind in [
+            Kind::Message,
+            Kind::Thread,
+            Kind::Issue,
+            Kind::Commit,
+            Kind::Doc,
+            Kind::Event,
+        ] {
+            assert_eq!(Kind::from_tag(&kind.to_string()), Some(kind));
+        }
+        assert_eq!(Kind::Commit.to_string(), "commit");
+        assert_eq!(Kind::from_tag("nope"), None);
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Record {
     pub id: String,

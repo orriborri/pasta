@@ -47,7 +47,7 @@ fn evidence_round_trip_preserves_full_content_and_comma_containing_metadata() {
     let parquet = ParquetStore::new(&temp.0);
     let original = record();
     parquet.write(std::slice::from_ref(&original)).unwrap();
-    let current = parquet.get_by_ids(&[&original.id]).unwrap();
+    let current = parquet.evidence(&[&original.id]).unwrap();
     assert_eq!(current.len(), 1);
     assert_eq!(current[0].content_hash(), original.content_hash());
     let prepared = kb_pipeline::prepare_evidence(
@@ -65,8 +65,7 @@ fn immediate_writes_keep_history_and_current_version_even_with_same_source_times
     parquet.write(std::slice::from_ref(&original)).unwrap();
     original.content = "New version".into();
     parquet.write(std::slice::from_ref(&original)).unwrap();
-    assert_eq!(parquet.read_all().unwrap().len(), 2);
-    let latest = parquet.get_by_ids(&[&original.id]).unwrap();
+    let latest = parquet.evidence(&[&original.id]).unwrap();
     assert_eq!(latest.len(), 1);
     assert_eq!(latest[0].content, "New version");
     assert_eq!(parquet.write_changed(&[original]).unwrap(), 0);
@@ -78,7 +77,7 @@ fn incomplete_temporary_files_do_not_hide_committed_evidence() {
     let parquet = ParquetStore::new(&temp.0);
     parquet.write(&[record()]).unwrap();
     std::fs::write(temp.0.raw_dir().join("interrupted.parquet.tmp"), b"partial").unwrap();
-    assert_eq!(parquet.read_latest().unwrap().len(), 1);
+    assert_eq!(parquet.current(None, None).unwrap().len(), 1);
 }
 
 #[test]
@@ -106,8 +105,53 @@ fn legacy_vault_ids_are_retired_from_current_state_but_remain_resolvable() {
     let mut new = old.clone();
     new.id = "vault-Tasks/Test.md".into();
     parquet.write(std::slice::from_ref(&new)).unwrap();
-    let current = parquet.read_current().unwrap();
+    let current = parquet.current(None, None).unwrap();
     assert_eq!(current.len(), 1);
     assert_eq!(current[0].id, new.id);
-    assert_eq!(parquet.get_by_ids(&[&old.id]).unwrap().len(), 1);
+    assert_eq!(parquet.evidence(&[&old.id]).unwrap().len(), 1);
+}
+
+#[test]
+fn current_filters_by_creation_time_and_source() {
+    let temp = TempStore::new();
+    let parquet = ParquetStore::new(&temp.0);
+    let old = record();
+    let mut recent = record();
+    recent.id = "vault-recent".into();
+    recent.created_at = Utc.with_ymd_and_hms(2026, 6, 1, 0, 0, 0).unwrap();
+    let mut slack = recent.clone();
+    slack.id = "slack-recent".into();
+    slack.source = Source::Slack;
+    parquet.write(&[old, recent, slack]).unwrap();
+    let since = Utc.with_ymd_and_hms(2026, 3, 1, 0, 0, 0).unwrap();
+    let ids = |records: Vec<Record>| {
+        let mut ids: Vec<String> = records.into_iter().map(|r| r.id).collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(
+        ids(parquet.current(Some(since), None).unwrap()),
+        vec!["slack-recent", "vault-recent"]
+    );
+    assert_eq!(
+        ids(parquet.current(Some(since), Some("vault")).unwrap()),
+        vec!["vault-recent"]
+    );
+    assert_eq!(
+        ids(parquet.current(None, Some("vault")).unwrap()),
+        vec!["vault-recent", "vault-test"]
+    );
+}
+
+#[test]
+fn a_snapshot_reads_the_corpus_once_however_many_questions_it_answers() {
+    let temp = TempStore::new();
+    let parquet = ParquetStore::new(&temp.0);
+    parquet.write(&[record()]).unwrap();
+    let before = parquet.corpus_reads();
+    let corpus = parquet.snapshot().unwrap();
+    assert!(corpus.has_record_for("test"));
+    assert_eq!(corpus.evidence(&["vault-test"]).len(), 1);
+    assert_eq!(corpus.current(None, None).len(), 1);
+    assert_eq!(parquet.corpus_reads(), before + 1);
 }
