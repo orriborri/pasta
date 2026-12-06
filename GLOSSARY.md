@@ -16,6 +16,18 @@ _Avoid_: folder, category number, PARA category
 The approved list of **JD IDs** with their labels and approval states. Only a human adds or approves an entry.
 _Avoid_: index (alone), taxonomy
 
+**Management area**:
+The reserved JD IDs `00–09` that hold the system's own working notes: the **Intake**, tasks and the journal.
+_Avoid_: system folder, meta area
+
+**Intake**:
+The single **JD ID** in the **Management area** where items wait until a human approves where they belong.
+_Avoid_: inbox (alone), unsorted, 0. Inbox
+
+**Proposed JD ID**:
+A **JDex registry** entry that Pasta has suggested but a human has not yet approved. Nothing is filed under it.
+_Avoid_: draft ID, auto ID
+
 **Status**:
 Whether a note or task is open, active, waiting, done and so on, recorded as a property of the note rather than by where it is filed.
 _Avoid_: PARA bucket, project folder
