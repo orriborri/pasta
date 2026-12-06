@@ -1,35 +1,43 @@
 use chrono::{Local, NaiveDate};
 use std::fs;
-use std::path::Path;
 
 use pasta_common::note;
-use pasta_common::vault::{vault_path, VaultLayout};
+use pasta_common::vault::Vault;
 
-pub fn run() {
-    deduplicate_tasks();
-    backfill_issue_tags();
-    close_merged_mr_tasks();
-    flag_stale_tasks();
-    check_project_integrity();
+pub fn run(vault: &Vault) {
+    deduplicate_tasks(vault);
+    backfill_issue_tags(vault);
+    close_merged_mr_tasks(vault);
+    flag_stale_tasks(vault);
     cleanup_old_logs();
-    update_triage_patterns();
-    route_new_tasks_sync();
+    update_triage_patterns(vault);
+    route_new_tasks_sync(vault);
 }
 
 /// Give Linear-sourced tasks an `issue:` frontmatter field (e.g. `AD-359`),
 /// derived from `source_url`, so the issue key is queryable without parsing the URL.
-fn backfill_issue_tags() {
-    let vault = Path::new(vault_path());
-    let layout = VaultLayout::new(vault);
-    let tasks_dir = layout.tasks();
+fn backfill_issue_tags(vault: &Vault) {
+    let tasks_dir = vault.tasks();
     let mut tagged = 0;
 
-    for path in walk_md_files(&tasks_dir) {
-        let Ok(content) = fs::read_to_string(&path) else { continue; };
-        if !note::has_value(&content, "source", "linear") { continue; }
-        if note::value(&content, "issue").is_some_and(|v| !v.is_empty()) { continue; }
-        let Some(url) = note::value(&content, "source_url") else { continue; };
-        let Some(issue_id) = extract_work_item_key(&url).and_then(|k| k.strip_prefix("lin:").map(str::to_string)) else { continue; };
+    for path in vault.walk_md(&tasks_dir) {
+        let Ok(content) = fs::read_to_string(&path) else {
+            continue;
+        };
+        if !note::has_value(&content, "source", "linear") {
+            continue;
+        }
+        if note::value(&content, "issue").is_some_and(|v| !v.is_empty()) {
+            continue;
+        }
+        let Some(url) = note::value(&content, "source_url") else {
+            continue;
+        };
+        let Some(issue_id) =
+            extract_work_item_key(&url).and_then(|k| k.strip_prefix("lin:").map(str::to_string))
+        else {
+            continue;
+        };
 
         let updated = note::set(&content, "issue", &issue_id);
         fs::write(&path, updated).ok();
@@ -37,28 +45,31 @@ fn backfill_issue_tags() {
     }
 
     if tagged > 0 {
-        crate::util::log("vault-manager", &format!("tagged {} linear tasks with issue id", tagged));
+        crate::util::log(
+            "vault-manager",
+            &format!("tagged {} linear tasks with issue id", tagged),
+        );
     }
 }
 
 /// Find tasks that reference the same work item (MR or Linear issue) and merge them.
 /// Keeps the task with more content; archives the duplicate.
-fn deduplicate_tasks() {
+fn deduplicate_tasks(vault: &Vault) {
     use std::collections::HashMap;
 
-    let vault = Path::new(vault_path());
-    let layout = VaultLayout::new(vault);
-    let tasks_dir = layout.tasks();
-    let archive_dir = layout.stale_archive();
+    let tasks_dir = vault.tasks();
+    let archive_dir = vault.stale_archive();
     fs::create_dir_all(&archive_dir).ok();
 
-    let files = walk_md_files(&tasks_dir);
+    let files = vault.walk_md(&tasks_dir);
 
     // Build a map of work-item key → list of (path, content-length)
     let mut work_items: HashMap<String, Vec<(std::path::PathBuf, usize)>> = HashMap::new();
 
     for path in &files {
-        let Ok(content) = fs::read_to_string(path) else { continue; };
+        let Ok(content) = fs::read_to_string(path) else {
+            continue;
+        };
 
         // Extract work item keys from source_url and title
         let mut keys: Vec<String> = Vec::new();
@@ -73,20 +84,29 @@ fn deduplicate_tasks() {
         }
 
         // Also extract MR/issue references from the filename
-        let stem = path.file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
+        let stem = path
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_lowercase();
         if let Some(key) = extract_mr_from_name(&stem) {
             keys.push(key);
         }
 
         for key in keys {
-            work_items.entry(key).or_default().push((path.clone(), content.len()));
+            work_items
+                .entry(key)
+                .or_default()
+                .push((path.clone(), content.len()));
         }
     }
 
     // For each work item with multiple files, keep the longest, archive the rest
     let mut deduped = 0;
     for (_key, mut entries) in work_items {
-        if entries.len() <= 1 { continue; }
+        if entries.len() <= 1 {
+            continue;
+        }
 
         // Sort by content length descending — keep the richest file
         entries.sort_by_key(|entry| std::cmp::Reverse(entry.1));
@@ -94,15 +114,17 @@ fn deduplicate_tasks() {
         // Archive all but the first (richest)
         for (path, _) in &entries[1..] {
             let dest = archive_dir.join(path.file_name().unwrap_or_default());
-            if !dest.exists()
-                && fs::rename(path, &dest).is_ok() {
-                    deduped += 1;
-                }
+            if !dest.exists() && fs::rename(path, &dest).is_ok() {
+                deduped += 1;
+            }
         }
     }
 
     if deduped > 0 {
-        crate::util::log("vault-manager", &format!("deduplicated {} task files", deduped));
+        crate::util::log(
+            "vault-manager",
+            &format!("deduplicated {} task files", deduped),
+        );
     }
 }
 
@@ -142,32 +164,51 @@ fn extract_mr_from_name(name: &str) -> Option<String> {
     None
 }
 
-fn close_merged_mr_tasks() {
-    let vault = Path::new(vault_path());
-    let layout = VaultLayout::new(vault);
-    let tasks_dir = layout.tasks();
+fn close_merged_mr_tasks(vault: &Vault) {
+    let tasks_dir = vault.tasks();
 
-    for path in walk_md_files(&tasks_dir) {
-        let Ok(content) = fs::read_to_string(&path) else { continue; };
+    for path in vault.walk_md(&tasks_dir) {
+        let Ok(content) = fs::read_to_string(&path) else {
+            continue;
+        };
 
         // Only check open gitlab tasks with a source_url
-        if !note::has_value(&content, "source", "gitlab") { continue; }
-        if !note::has_value(&content, "status", "todo") { continue; }
-        let Some(url) = note::value(&content, "source_url") else { continue; };
-        if !url.contains("merge_requests") { continue; }
+        if !note::has_value(&content, "source", "gitlab") {
+            continue;
+        }
+        if !note::has_value(&content, "status", "todo") {
+            continue;
+        }
+        let Some(url) = note::value(&content, "source_url") else {
+            continue;
+        };
+        if !url.contains("merge_requests") {
+            continue;
+        }
 
         // Extract project and MR IID from URL
-        let Some((project, iid)) = parse_mr_url(&url) else { continue; };
+        let Some((project, iid)) = parse_mr_url(&url) else {
+            continue;
+        };
 
         // Check MR state via glab
         let output = std::process::Command::new("glab")
-            .args(["api", &format!("projects/{}/merge_requests/{}", project, iid)])
+            .args([
+                "api",
+                &format!("projects/{}/merge_requests/{}", project, iid),
+            ])
             .output()
             .ok();
-        let Some(output) = output else { continue; };
-        if !output.status.success() { continue; }
+        let Some(output) = output else {
+            continue;
+        };
+        if !output.status.success() {
+            continue;
+        }
 
-        let Ok(json) = serde_json::from_slice::<serde_json::Value>(&output.stdout) else { continue; };
+        let Ok(json) = serde_json::from_slice::<serde_json::Value>(&output.stdout) else {
+            continue;
+        };
         let state = json.get("state").and_then(|s| s.as_str()).unwrap_or("");
 
         if state == "merged" || state == "closed" {
@@ -177,7 +218,11 @@ fn close_merged_mr_tasks() {
                 updated = note::set(&updated, "completed", &today);
             }
             fs::write(&path, updated).ok();
-            let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+            let name = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
             crate::util::log("vault-manager", &format!("closed merged MR task: {name}"));
         }
     }
@@ -194,13 +239,11 @@ fn parse_mr_url(url: &str) -> Option<(String, &str)> {
     Some((encoded, iid))
 }
 
-fn flag_stale_tasks() {
-    let vault = Path::new(vault_path());
-    let layout = VaultLayout::new(vault);
-    let tasks_dir = layout.tasks();
+fn flag_stale_tasks(vault: &Vault) {
+    let tasks_dir = vault.tasks();
     let cutoff = Local::now().date_naive() - chrono::Duration::days(14);
 
-    for path in walk_md_files(&tasks_dir) {
+    for path in vault.walk_md(&tasks_dir) {
         if let Ok(content) = fs::read_to_string(&path) {
             // Remove stale flag if task now has a due date or is no longer todo
             if note::has_value(&content, "stale", "true") {
@@ -213,8 +256,12 @@ fn flag_stale_tasks() {
                 }
             }
 
-            if !note::has_value(&content, "status", "todo") { continue; }
-            if note::value(&content, "due").is_some_and(|v| !v.is_empty()) { continue; }
+            if !note::has_value(&content, "status", "todo") {
+                continue;
+            }
+            if note::value(&content, "due").is_some_and(|v| !v.is_empty()) {
+                continue;
+            }
             let is_stale = note::value(&content, "created")
                 .and_then(|d| NaiveDate::parse_from_str(&d, "%Y-%m-%d").ok())
                 .is_some_and(|date| date < cutoff);
@@ -226,58 +273,11 @@ fn flag_stale_tasks() {
     }
 }
 
-fn check_project_integrity() {
-    let vault = Path::new(vault_path());
-    let layout = VaultLayout::new(vault);
-    let projects_dir = layout.projects();
-    let tasks_dir = layout.tasks();
-
-    let Ok(project_entries) = fs::read_dir(&projects_dir) else { return };
-
-    let mut task_projects: Vec<String> = Vec::new();
-    if let Ok(entries) = fs::read_dir(&tasks_dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().is_some_and(|e| e == "md") {
-                if let Ok(content) = fs::read_to_string(&path) {
-                    if let Some(proj) = note::value(&content, "project") {
-                        let proj = proj.replace("[[", "").replace("]]", "");
-                        if !proj.is_empty() { task_projects.push(proj); }
-                    }
-                }
-            }
-        }
-    }
-
-    for entry in project_entries.flatten() {
-        let path = entry.path();
-        if path.extension().is_some_and(|e| e == "md") {
-            let project_name = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
-            if !task_projects.iter().any(|t| t == &project_name) {
-                if let Ok(content) = fs::read_to_string(&path) {
-                    if !content.contains("⚠️ No active next action") {
-                        let updated = format!("{}\n\n> ⚠️ No active next action\n", content.trim_end());
-                        fs::write(&path, updated).ok();
-                    }
-                }
-            } else if let Ok(content) = fs::read_to_string(&path) {
-                if content.contains("> ⚠️ No active next action") {
-                    let updated = content.replace("\n\n> ⚠️ No active next action\n", "");
-                    fs::write(&path, updated).ok();
-                }
-            }
-        }
-    }
-}
-
-/// Recursively walk a directory and return all `.md` file paths (skipping Kanban board files).
-fn walk_md_files(dir: &Path) -> Vec<std::path::PathBuf> {
-    pasta_common::vault::walk_md_files(dir)
-}
-
 fn cleanup_old_logs() {
     let log_dir = crate::util::log_dir();
-    let Ok(entries) = fs::read_dir(&log_dir) else { return };
+    let Ok(entries) = fs::read_dir(&log_dir) else {
+        return;
+    };
     let cutoff = std::time::SystemTime::now() - std::time::Duration::from_secs(7 * 86400);
     for entry in entries.flatten() {
         let path = entry.path();
@@ -291,13 +291,11 @@ fn cleanup_old_logs() {
     }
 }
 
-fn update_triage_patterns() {
+fn update_triage_patterns(vault: &Vault) {
     use pasta_common::vault::{load_triage_patterns, save_triage_patterns, TriagePattern};
 
-    let vault = Path::new(vault_path());
-    let layout = VaultLayout::new(vault);
-    let tasks_dir = layout.tasks();
-    let mut patterns = load_triage_patterns();
+    let tasks_dir = vault.tasks();
+    let mut patterns = load_triage_patterns(vault);
     let today = Local::now().format("%Y-%m-%d").to_string();
 
     // Decay: reduce hits for patterns not updated in 30+ days
@@ -313,32 +311,45 @@ fn update_triage_patterns() {
     });
 
     // Scan tasks for source + column tag combinations
-    let Ok(entries) = fs::read_dir(&tasks_dir) else { return };
+    let Ok(entries) = fs::read_dir(&tasks_dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.extension().is_none_or(|e| e != "md") { continue; }
-        let Ok(content) = fs::read_to_string(&path) else { continue; };
+        if path.extension().is_none_or(|e| e != "md") {
+            continue;
+        }
+        let Ok(content) = fs::read_to_string(&path) else {
+            continue;
+        };
 
         let source = note::value(&content, "source").unwrap_or_default();
-        if source.is_empty() { continue; }
+        if source.is_empty() {
+            continue;
+        }
 
         // Find which column tag this task has
-        let Some(column) = pasta_common::vault::column_tag(&content) else { continue; };
+        let Some(column) = pasta_common::vault::column_tag(&content) else {
+            continue;
+        };
 
         // Extract keywords from title
         let title = note::value(&content, "title").unwrap_or_default();
-        let keywords: Vec<String> = title.to_lowercase()
+        let keywords: Vec<String> = title
+            .to_lowercase()
             .split(|c: char| !c.is_alphanumeric())
             .filter(|w| w.len() > 3)
             .take(3)
             .map(|s| s.to_string())
             .collect();
-        if keywords.is_empty() { continue; }
+        if keywords.is_empty() {
+            continue;
+        }
 
         // Find matching pattern or update
-        let matched = patterns.iter_mut().find(|p| {
-            p.source == source && p.keywords.iter().any(|kw| keywords.contains(kw))
-        });
+        let matched = patterns
+            .iter_mut()
+            .find(|p| p.source == source && p.keywords.iter().any(|kw| keywords.contains(kw)));
 
         match matched {
             Some(p) => {
@@ -352,9 +363,7 @@ fn update_triage_patterns() {
             None => {
                 // Don't create rule yet — track in a simple way
                 // Check if we've seen this source+keyword combo enough times
-                let existing_count = patterns.iter()
-                    .filter(|p| p.source == source)
-                    .count();
+                let existing_count = patterns.iter().filter(|p| p.source == source).count();
                 if existing_count < 20 {
                     patterns.push(TriagePattern {
                         source: source.clone(),
@@ -369,20 +378,26 @@ fn update_triage_patterns() {
         }
     }
 
-    save_triage_patterns(&patterns);
+    save_triage_patterns(vault, &patterns);
 }
 
-fn find_initiatives() -> Vec<(String, String)> {
+fn find_initiatives(vault: &Vault) -> Vec<(String, String)> {
     // Returns (name, description) for each initiative — identified by having a matching subfolder
-    let vault = Path::new(vault_path());
-    let layout = VaultLayout::new(vault);
-    let tasks_dir = layout.tasks();
+    let tasks_dir = vault.tasks();
     let mut initiatives = Vec::new();
-    let Ok(entries) = fs::read_dir(&tasks_dir) else { return initiatives };
+    let Ok(entries) = fs::read_dir(&tasks_dir) else {
+        return initiatives;
+    };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.extension().is_none_or(|e| e != "md") { continue; }
-        let stem = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
+        if path.extension().is_none_or(|e| e != "md") {
+            continue;
+        }
+        let stem = path
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
         let subfolder = tasks_dir.join(&stem);
         if subfolder.is_dir() {
             let content = fs::read_to_string(&path).unwrap_or_default();
@@ -394,52 +409,78 @@ fn find_initiatives() -> Vec<(String, String)> {
     initiatives
 }
 
-fn route_new_tasks_sync() {
+fn route_new_tasks_sync(vault: &Vault) {
     // Synchronous wrapper — routes tasks using simple keyword matching against initiatives
     // (LanceDB search requires async; for vault-maintenance we use keyword fallback)
-    let vault = Path::new(vault_path());
-    let layout = VaultLayout::new(vault);
-    let tasks_dir = layout.tasks();
-    let initiatives = find_initiatives();
-    if initiatives.is_empty() { return; }
+    let tasks_dir = vault.tasks();
+    let initiatives = find_initiatives(vault);
+    if initiatives.is_empty() {
+        return;
+    }
 
-    let Ok(entries) = fs::read_dir(&tasks_dir) else { return };
+    let Ok(entries) = fs::read_dir(&tasks_dir) else {
+        return;
+    };
     let mut moved = 0;
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.extension().is_none_or(|e| e != "md") { continue; }
-        if path.is_dir() { continue; }
-        let stem = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
+        if path.extension().is_none_or(|e| e != "md") {
+            continue;
+        }
+        if path.is_dir() {
+            continue;
+        }
+        let stem = path
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
         // Skip initiative files themselves
-        if initiatives.iter().any(|(name, _)| name == &stem) { continue; }
+        if initiatives.iter().any(|(name, _)| name == &stem) {
+            continue;
+        }
 
         let content = fs::read_to_string(&path).unwrap_or_default();
         // Pending tasks stay in Tasks/ until approved so they remain in the queue.
-        if note::has_value(&content, "status", pasta_common::vault::STATUS_PENDING) { continue; }
+        if note::has_value(&content, "status", pasta_common::vault::STATUS_PENDING) {
+            continue;
+        }
         let title = note::value(&content, "title").unwrap_or_else(|| stem.clone());
-        let project = note::value(&content, "project").unwrap_or_default()
-            .replace("[[", "").replace("]]", "").replace("1. Projects/", "");
+        let project = note::value(&content, "project")
+            .unwrap_or_default()
+            .replace("[[", "")
+            .replace("]]", "");
 
         // Match by project field first (deterministic), then by keyword similarity
-        let matched_initiative = initiatives.iter().find(|(name, _)| {
-            if !project.is_empty() {
-                return match_project_to_initiative(&project, name);
-            }
-            false
-        }).or_else(|| {
-            // Keyword fallback: check if title words match initiative description
-            let title_lower = title.to_lowercase();
-            initiatives.iter().find(|(_, desc)| {
-                let desc_lower = desc.to_lowercase();
-                let title_words: Vec<&str> = title_lower.split(|c: char| !c.is_alphanumeric())
-                    .filter(|w| w.len() > 3).collect();
-                let matches = title_words.iter().filter(|w| desc_lower.contains(*w)).count();
-                matches >= 2
+        let matched_initiative = initiatives
+            .iter()
+            .find(|(name, _)| {
+                if !project.is_empty() {
+                    return match_project_to_initiative(&project, name);
+                }
+                false
             })
-        });
+            .or_else(|| {
+                // Keyword fallback: check if title words match initiative description
+                let title_lower = title.to_lowercase();
+                initiatives.iter().find(|(_, desc)| {
+                    let desc_lower = desc.to_lowercase();
+                    let title_words: Vec<&str> = title_lower
+                        .split(|c: char| !c.is_alphanumeric())
+                        .filter(|w| w.len() > 3)
+                        .collect();
+                    let matches = title_words
+                        .iter()
+                        .filter(|w| desc_lower.contains(*w))
+                        .count();
+                    matches >= 2
+                })
+            });
 
         if let Some((initiative_name, _)) = matched_initiative {
-            let dest = tasks_dir.join(initiative_name).join(path.file_name().unwrap());
+            let dest = tasks_dir
+                .join(initiative_name)
+                .join(path.file_name().unwrap());
             if !dest.exists() {
                 fs::rename(&path, &dest).ok();
                 moved += 1;
@@ -447,7 +488,10 @@ fn route_new_tasks_sync() {
         }
     }
     if moved > 0 {
-        crate::util::log("route-tasks", &format!("moved {} tasks to initiative folders", moved));
+        crate::util::log(
+            "route-tasks",
+            &format!("moved {} tasks to initiative folders", moved),
+        );
     }
 }
 
@@ -460,31 +504,50 @@ fn match_project_to_initiative(project: &str, initiative: &str) -> bool {
         "data platform" => p.contains("clickhouse") || p.contains("data"),
         "security & backup" => p.contains("backup") || p.contains("cost optimization"),
         "ad delivery" => p.contains("ad delivery") || p.contains("ad "),
-        "ml platform" => p.contains("ml platform") || p.contains("sagemaker") || p.contains("profiling") || p.contains("semantic"),
+        "ml platform" => {
+            p.contains("ml platform")
+                || p.contains("sagemaker")
+                || p.contains("profiling")
+                || p.contains("semantic")
+        }
         _ => p.contains(&i),
     }
 }
 
 /// Async version using LanceDB embeddings for semantic matching
-pub async fn route_new_tasks_semantic() {
-    let vault = Path::new(vault_path());
-    let layout = VaultLayout::new(vault);
-    let tasks_dir = layout.tasks();
-    let initiatives = find_initiatives();
-    if initiatives.is_empty() { return; }
+pub async fn route_new_tasks_semantic(vault: &Vault) {
+    let tasks_dir = vault.tasks();
+    let initiatives = find_initiatives(vault);
+    if initiatives.is_empty() {
+        return;
+    }
 
-    let Ok(entries) = fs::read_dir(&tasks_dir) else { return };
+    let Ok(entries) = fs::read_dir(&tasks_dir) else {
+        return;
+    };
     let mut moved = 0;
 
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.extension().is_none_or(|e| e != "md") { continue; }
-        if path.is_dir() { continue; }
-        let stem = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
-        if initiatives.iter().any(|(name, _)| name == &stem) { continue; }
+        if path.extension().is_none_or(|e| e != "md") {
+            continue;
+        }
+        if path.is_dir() {
+            continue;
+        }
+        let stem = path
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
+        if initiatives.iter().any(|(name, _)| name == &stem) {
+            continue;
+        }
 
         let content = fs::read_to_string(&path).unwrap_or_default();
-        if note::has_value(&content, "status", pasta_common::vault::STATUS_PENDING) { continue; }
+        if note::has_value(&content, "status", pasta_common::vault::STATUS_PENDING) {
+            continue;
+        }
         let title = note::value(&content, "title").unwrap_or_else(|| stem.clone());
 
         // Search kb-engine for closest initiative
@@ -496,13 +559,15 @@ pub async fn route_new_tasks_semantic() {
         // Find best matching initiative from results
         let matched = results.iter().find_map(|r| {
             initiatives.iter().find(|(name, _)| {
-                r.path.to_lowercase().contains(&name.to_lowercase()) ||
-                r.content.to_lowercase().contains(&name.to_lowercase())
+                r.path.to_lowercase().contains(&name.to_lowercase())
+                    || r.content.to_lowercase().contains(&name.to_lowercase())
             })
         });
 
         if let Some((initiative_name, _)) = matched {
-            let dest = tasks_dir.join(initiative_name).join(path.file_name().unwrap());
+            let dest = tasks_dir
+                .join(initiative_name)
+                .join(path.file_name().unwrap());
             if !dest.exists() {
                 fs::rename(&path, &dest).ok();
                 moved += 1;
@@ -510,7 +575,10 @@ pub async fn route_new_tasks_semantic() {
         }
     }
     if moved > 0 {
-        crate::util::log("route-tasks", &format!("semantically routed {} tasks", moved));
+        crate::util::log(
+            "route-tasks",
+            &format!("semantically routed {} tasks", moved),
+        );
     }
 }
 
@@ -553,7 +621,10 @@ mod parser_tests {
     fn test_extract_work_item_key_nested_project() {
         let url = "https://gitlab.com/readpeak/group/subgroup/project/-/merge_requests/42";
         let result = extract_work_item_key(url);
-        assert_eq!(result, Some("gl:readpeak/group/subgroup/project!42".to_string()));
+        assert_eq!(
+            result,
+            Some("gl:readpeak/group/subgroup/project!42".to_string())
+        );
     }
 
     #[test]
@@ -674,7 +745,10 @@ mod parser_tests {
     fn test_parse_mr_url_nested_project() {
         let url = "https://gitlab.com/readpeak/group/subgroup/project/-/merge_requests/42";
         let result = parse_mr_url(url);
-        assert_eq!(result, Some(("readpeak%2Fgroup%2Fsubgroup%2Fproject".to_string(), "42")));
+        assert_eq!(
+            result,
+            Some(("readpeak%2Fgroup%2Fsubgroup%2Fproject".to_string(), "42"))
+        );
     }
 
     #[test]
@@ -723,6 +797,9 @@ mod parser_tests {
     fn test_parse_mr_url_long_iid() {
         let url = "https://gitlab.com/readpeak/mononode/-/merge_requests/1234567890";
         let result = parse_mr_url(url);
-        assert_eq!(result, Some(("readpeak%2Fmononode".to_string(), "1234567890")));
+        assert_eq!(
+            result,
+            Some(("readpeak%2Fmononode".to_string(), "1234567890"))
+        );
     }
 }

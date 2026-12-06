@@ -24,12 +24,19 @@ const K: f32 = 60.0;
 /// # Errors
 /// Returns error if the text index cannot be opened.
 #[allow(clippy::cast_precision_loss)]
-pub async fn hybrid_search(config: &KbConfig, query: &str, limit: usize) -> Result<Vec<SearchResult>> {
+pub async fn hybrid_search(
+    config: &KbConfig,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<SearchResult>> {
     let vector_store = VectorStore::new(config);
     let text_index = TextIndex::open(config)?;
 
     // Run both searches
-    let vector_results = vector_store.search(query, limit * 2).await.unwrap_or_default();
+    let vector_results = vector_store
+        .search(query, limit * 2)
+        .await
+        .unwrap_or_default();
     let text_results = text_index.search(query, limit * 2).unwrap_or_default();
 
     // RRF merge: score = sum(1 / (k + rank)) across result lists
@@ -37,24 +44,57 @@ pub async fn hybrid_search(config: &KbConfig, query: &str, limit: usize) -> Resu
 
     for (rank, r) in vector_results.into_iter().enumerate() {
         let rrf = 1.0 / (K + rank as f32 + 1.0);
-        scores.entry(r.id.clone()).or_insert_with(|| (0.0, SearchResult {
-            id: r.id, source: r.source, title: r.title, content: r.content, created_at: r.created_at, url: r.url, score: 0.0,
-        })).0 += rrf;
+        scores
+            .entry(r.id.clone())
+            .or_insert_with(|| {
+                (
+                    0.0,
+                    SearchResult {
+                        id: r.id,
+                        source: r.source,
+                        title: r.title,
+                        content: r.content,
+                        created_at: r.created_at,
+                        url: r.url,
+                        score: 0.0,
+                    },
+                )
+            })
+            .0 += rrf;
     }
 
     for (rank, r) in text_results.into_iter().enumerate() {
         let rrf = 1.0 / (K + rank as f32 + 1.0);
-        let entry = scores.entry(r.id.clone()).or_insert_with(|| (0.0, SearchResult {
-            id: r.id, source: r.source, title: r.title, content: r.content, created_at: r.created_at, url: r.url, score: 0.0,
-        }));
+        let entry = scores.entry(r.id.clone()).or_insert_with(|| {
+            (
+                0.0,
+                SearchResult {
+                    id: r.id,
+                    source: r.source,
+                    title: r.title,
+                    content: r.content,
+                    created_at: r.created_at,
+                    url: r.url,
+                    score: 0.0,
+                },
+            )
+        });
         entry.0 += rrf;
     }
 
     // Sort by RRF score descending
-    let mut merged: Vec<SearchResult> = scores.into_values()
-        .map(|(score, mut r)| { r.score = score; r })
+    let mut merged: Vec<SearchResult> = scores
+        .into_values()
+        .map(|(score, mut r)| {
+            r.score = score;
+            r
+        })
         .collect();
-    merged.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+    merged.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     merged.truncate(limit);
 
     Ok(merged)

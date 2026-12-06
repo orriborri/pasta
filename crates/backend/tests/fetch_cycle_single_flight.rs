@@ -24,29 +24,32 @@ fn workspace_root() -> String {
 async fn forcefetch_must_check_running_native_before_starting() {
     // Read commands.rs and verify the ForceFetch handler checks running_native
     let root = workspace_root();
-    let commands_content = std::fs::read_to_string(
-        format!("{}/src/commands.rs", root)
-    ).expect("Could not read commands.rs");
-    
+    let commands_content = std::fs::read_to_string(format!("{}/src/commands.rs", root))
+        .expect("Could not read commands.rs");
+
     // Extract the ForceFetch handler
-    let forcefetch_start = commands_content.find("Command::ForceFetch =>")
+    let forcefetch_start = commands_content
+        .find("Command::ForceFetch =>")
         .expect("Could not find ForceFetch handler in commands.rs");
     let forcefetch_end = forcefetch_start + 500; // ForceFetch is short, ~20 lines
-    let forcefetch_code = &commands_content[forcefetch_start..forcefetch_end.min(commands_content.len())];
-    
+    let forcefetch_code =
+        &commands_content[forcefetch_start..forcefetch_end.min(commands_content.len())];
+
     // The ForceFetch handler MUST contain this check BEFORE spawning:
     // if state.scheduler.lock().await.running_native.contains("fetch-cycle") { ... return; }
-    
-    let has_running_native_check = forcefetch_code.contains("running_native")
-        && forcefetch_code.contains("fetch-cycle");
-    
+
+    let has_running_native_check =
+        forcefetch_code.contains("running_native") && forcefetch_code.contains("fetch-cycle");
+
     // This test SHOULD pass after the fix is implemented
     // Currently it FAILS because ForceFetch doesn't check running_native
-    assert!(has_running_native_check, 
+    assert!(
+        has_running_native_check,
         "ForceFetch handler must check running_native.contains(\"fetch-cycle\") before starting. \
         Current implementation does NOT check, allowing concurrent fetch cycles.\n\
         ForceFetch code:\n{}",
-        forcefetch_code);
+        forcefetch_code
+    );
 }
 
 // Test 2: WHEN a manual fetch is rejected for that reason
@@ -59,28 +62,31 @@ async fn forcefetch_rejection_sends_flash_message() {
     // 1. Check if running_native contains "fetch-cycle"
     // 2. If yes, send Event::Flash { message: "fetch-cycle already running" }
     // 3. Return without starting a new cycle
-    
+
     let root = workspace_root();
-    let commands_content = std::fs::read_to_string(
-        format!("{}/src/commands.rs", root)
-    ).expect("Could not read commands.rs");
-    
+    let commands_content = std::fs::read_to_string(format!("{}/src/commands.rs", root))
+        .expect("Could not read commands.rs");
+
     // Extract the ForceFetch handler
-    let forcefetch_start = commands_content.find("Command::ForceFetch =>")
+    let forcefetch_start = commands_content
+        .find("Command::ForceFetch =>")
         .expect("Could not find ForceFetch handler in commands.rs");
     let forcefetch_end = forcefetch_start + 500;
-    let forcefetch_code = &commands_content[forcefetch_start..forcefetch_end.min(commands_content.len())];
-    
-    let has_flash_message = forcefetch_code.contains("Event::Flash")
-        && forcefetch_code.contains("already running");
-    
+    let forcefetch_code =
+        &commands_content[forcefetch_start..forcefetch_end.min(commands_content.len())];
+
+    let has_flash_message =
+        forcefetch_code.contains("Event::Flash") && forcefetch_code.contains("already running");
+
     // This test SHOULD pass after the fix
     // Currently FAILS because there's no rejection path yet
-    assert!(has_flash_message,
+    assert!(
+        has_flash_message,
         "ForceFetch must send Event::Flash with 'already running' message when rejecting. \
         Current implementation does NOT have this check.\n\
         ForceFetch code:\n{}",
-        forcefetch_code);
+        forcefetch_code
+    );
 }
 
 // Test 3: WHEN a manually triggered cycle is running
@@ -91,19 +97,20 @@ async fn forcefetch_rejection_sends_flash_message() {
 async fn snapshot_shows_running_state() {
     // The state snapshot (build_state_snapshot) must include scheduler.running_native
     // so the TUI can display which operations are running.
-    
+
     let root = workspace_root();
-    let server_content = std::fs::read_to_string(
-        format!("{}/src/server.rs", root)
-    ).expect("Could not read server.rs");
-    
+    let server_content = std::fs::read_to_string(format!("{}/src/server.rs", root))
+        .expect("Could not read server.rs");
+
     // Verify the snapshot builder includes running_native
     let includes_running_native = server_content.contains("running_native");
-    
+
     // This test SHOULD pass - the snapshot should include this
-    assert!(includes_running_native,
+    assert!(
+        includes_running_native,
         "State snapshot must include scheduler.running_native for TUI visibility. \
-        Current implementation may not include this field.");
+        Current implementation may not include this field."
+    );
 }
 
 // Test 4: WHEN a manually triggered cycle finishes
@@ -114,32 +121,33 @@ async fn snapshot_shows_running_state() {
 async fn marker_cleared_after_completion_success() {
     // In scheduler.rs, run_fetch_cycle must remove the marker from running_native
     // after completion, regardless of success or failure.
-    
+
     let root = workspace_root();
-    let scheduler_content = std::fs::read_to_string(
-        format!("{}/src/scheduler.rs", root)
-    ).expect("Could not read scheduler.rs");
-    
+    let scheduler_content = std::fs::read_to_string(format!("{}/src/scheduler.rs", root))
+        .expect("Could not read scheduler.rs");
+
     // The marker should be removed in a finally-like pattern
     // Check for the remove pattern after the spawn
     let has_proper_cleanup = scheduler_content.contains("running_native.remove")
         && scheduler_content.contains("fetch-cycle");
-    
+
     // This test SHOULD pass - cleanup must happen
-    assert!(has_proper_cleanup,
+    assert!(
+        has_proper_cleanup,
         "Scheduler must remove 'fetch-cycle' from running_native after completion. \
-        Current implementation may not clean up properly.");
+        Current implementation may not clean up properly."
+    );
 }
 
 // Unit test: Running native set behavior - verify HashSet operations
 #[test]
 fn running_native_set_behavior() {
     let mut running_native: HashSet<String> = HashSet::new();
-    
+
     // Add fetch-cycle
     running_native.insert("fetch-cycle".to_string());
     assert!(running_native.contains("fetch-cycle"));
-    
+
     // Remove it
     running_native.remove("fetch-cycle");
     assert!(!running_native.contains("fetch-cycle"));
@@ -165,7 +173,10 @@ fn completed_set_merge_behavior() {
     .collect();
 
     // Correct behavior: merge (union), not replace
-    let merged = completed.union(&new_completed).cloned().collect::<HashSet<_>>();
+    let merged = completed
+        .union(&new_completed)
+        .cloned()
+        .collect::<HashSet<_>>();
 
     // Verify merge includes both old and new
     assert!(merged.contains("agent-1"));
@@ -180,9 +191,8 @@ fn completed_set_merge_behavior() {
 #[test]
 fn fetch_cycle_includes_vault_source() {
     let root = workspace_root();
-    let fetch_cycle_content = std::fs::read_to_string(
-        format!("{}/src/fetch_cycle.rs", root)
-    ).expect("Could not read fetch_cycle.rs");
+    let fetch_cycle_content = std::fs::read_to_string(format!("{}/src/fetch_cycle.rs", root))
+        .expect("Could not read fetch_cycle.rs");
 
     assert!(
         fetch_cycle_content.contains("\"vault\""),

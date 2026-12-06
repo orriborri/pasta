@@ -1,12 +1,16 @@
 use std::fs;
-use std::path::Path;
 
 /// Append low-confidence discoveries to today's daily note for user review.
-pub fn surface_discoveries(vault_path: &str, discoveries: &[Discovery]) {
-    if discoveries.is_empty() { return; }
+pub fn surface_discoveries(vault: &pasta_common::vault::Vault, discoveries: &[Discovery]) {
+    if discoveries.is_empty() {
+        return;
+    }
 
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-    let path = Path::new(vault_path).join(format!("0. Inbox/Daily/{today}.md"));
+    // The daily note sits in the Intake, which has no approved JD ID yet.
+    let Some(path) = vault.daily_note(&today) else {
+        return;
+    };
 
     let section = format_discoveries(discoveries);
 
@@ -14,8 +18,12 @@ pub fn surface_discoveries(vault_path: &str, discoveries: &[Discovery]) {
         let content = fs::read_to_string(&path).unwrap_or_default();
         if content.contains("## KB Discoveries") {
             // Already has section — replace it
-            let before = content.split("## KB Discoveries").next().unwrap_or(&content);
-            let after = content.split("## KB Discoveries")
+            let before = content
+                .split("## KB Discoveries")
+                .next()
+                .unwrap_or(&content);
+            let after = content
+                .split("## KB Discoveries")
                 .nth(1)
                 .and_then(|s| s.find("\n## ").map(|pos| &s[pos..]))
                 .unwrap_or("");
@@ -30,11 +38,21 @@ pub fn surface_discoveries(vault_path: &str, discoveries: &[Discovery]) {
 
 fn format_discoveries(discoveries: &[Discovery]) -> String {
     use std::fmt::Write;
-    let mut out = String::from("## KB Discoveries\n\nNew contacts/links found during sync — review and confirm:\n\n");
+    let mut out = String::from(
+        "## KB Discoveries\n\nNew contacts/links found during sync — review and confirm:\n\n",
+    );
     for d in discoveries {
         match d {
-            Discovery::NewPerson { name, source, identifier } => {
-                writeln!(out, "- [ ] **New person**: {name} (via {source}, id: `{identifier}`)").ok();
+            Discovery::NewPerson {
+                name,
+                source,
+                identifier,
+            } => {
+                writeln!(
+                    out,
+                    "- [ ] **New person**: {name} (via {source}, id: `{identifier}`)"
+                )
+                .ok();
             }
             Discovery::NewIdentifier { person, key, value } => {
                 writeln!(out, "- [ ] **New ID for {person}**: {key} = `{value}`").ok();
@@ -48,6 +66,14 @@ fn format_discoveries(discoveries: &[Discovery]) -> String {
 /// A discovery surfaced for user review.
 #[derive(Debug, Clone)]
 pub enum Discovery {
-    NewPerson { name: String, source: String, identifier: String },
-    NewIdentifier { person: String, key: String, value: String },
+    NewPerson {
+        name: String,
+        source: String,
+        identifier: String,
+    },
+    NewIdentifier {
+        person: String,
+        key: String,
+        value: String,
+    },
 }

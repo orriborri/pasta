@@ -1,0 +1,8 @@
+# Coding standards
+
+Judgement calls the reviewer enforces. Mechanical rules live in CI (`cargo fmt`, clippy `pedantic` + `nursery` with `-D warnings`) and aren't repeated here.
+
+- **Parsers carry edge-case tests.** Code that parses a file format (frontmatter, manifests, registry JSON, filenames) has tests for: CRLF line endings, an empty input, a missing section, a delimiter appearing inside a value or the body, and a key that is a prefix of another key.
+- **Behaviour changes are named.** A PR that changes what a user or another module can observe lists each change with an old → new example in its body. The reviewer checks every reader of the changed format.
+- **Glossary terms in names.** Types, functions and tests use the terms in `GLOSSARY.md` (JD ID, Intake, Evidence, Original), not their `_Avoid_` synonyms.
+- **ADRs are respected.** A change that contradicts `docs/adr/` says so in the PR body and explains why.

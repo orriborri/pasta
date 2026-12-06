@@ -382,7 +382,9 @@ pub fn get_changes(
     };
     let mut records: Vec<(Record, DateTime<Utc>)> = latest
         .into_values()
-        .filter(|(record, _)| source_filter.is_none_or(|source| record.source.to_string() == source))
+        .filter(|(record, _)| {
+            source_filter.is_none_or(|source| record.source.to_string() == source)
+        })
         .filter(|(record, ingested)| {
             after.as_ref().is_none_or(|(at, id)| {
                 *ingested > *at || (*ingested == *at && record.id.as_str() > id.as_str())
@@ -394,14 +396,19 @@ pub fn get_changes(
     let limit = limit.clamp(1, 1000);
     let has_more = records.len() > limit;
     records.truncate(limit);
-    let next_cursor = records.last()
+    let next_cursor = records
+        .last()
         .map(|(record, observed)| format!("v2|{}|{}", observed.to_rfc3339(), record.id))
         .or_else(|| cursor.map(str::to_string));
     // Entity extraction augments the change envelope; evidence bodies remain
     // the original source snapshots returned by get_evidence.
-    let pipeline = kb_pipeline::Pipeline::new(vec![Box::new(kb_pipeline::extract::ExtractStage::new())]);
+    let pipeline =
+        kb_pipeline::Pipeline::new(vec![Box::new(kb_pipeline::extract::ExtractStage::new())]);
     let records = records.into_iter().flat_map(|(record, ingested)| {
-        pipeline.run(vec![record]).into_iter().map(move |record| (record, ingested))
+        pipeline
+            .run(vec![record])
+            .into_iter()
+            .map(move |record| (record, ingested))
     });
 
     let records = records
@@ -442,7 +449,6 @@ fn parse_change_cursor(cursor: &str) -> Result<(DateTime<Utc>, String)> {
         .with_timezone(&Utc);
     Ok((updated_at, record_id.to_string()))
 }
-
 
 /// Whether a backing record exists in Parquet for the entity. Matches the
 /// record whose deterministic id or thread/native id corresponds to the ref.

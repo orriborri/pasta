@@ -20,7 +20,10 @@ impl Default for CalendarFetcher {
 impl CalendarFetcher {
     #[must_use]
     pub const fn new() -> Self {
-        Self { lookback_days: 30, calendar_ids: vec![] }
+        Self {
+            lookback_days: 30,
+            calendar_ids: vec![],
+        }
     }
 
     /// Create a fetcher scoped to specific calendar IDs.
@@ -35,11 +38,10 @@ impl CalendarFetcher {
     /// # Errors
     /// Returns error if the gog CLI fails.
     pub async fn fetch(&self, state: &SyncState) -> Result<Vec<Record>> {
-        let since = state.cursor("calendar_forward")
-            .unwrap_or_else(|| {
-                let d = Utc::now() - chrono::Duration::days(self.lookback_days);
-                d.to_rfc3339()
-            });
+        let since = state.cursor("calendar_forward").unwrap_or_else(|| {
+            let d = Utc::now() - chrono::Duration::days(self.lookback_days);
+            d.to_rfc3339()
+        });
 
         let mut args = vec!["calendar", "events", "--json", "--max", "200", "--from"];
         let since_owned = since.clone();
@@ -51,7 +53,8 @@ impl CalendarFetcher {
             args.push("--all");
             vec![]
         } else {
-            self.calendar_ids.iter()
+            self.calendar_ids
+                .iter()
                 .flat_map(|id| vec!["--calendars".to_string(), id.clone()])
                 .collect()
         };
@@ -92,7 +95,8 @@ impl CalendarFetcher {
 fn parse_records(json: &str) -> Vec<Record> {
     let resp: GogResponse = serde_json::from_str(json).unwrap_or(GogResponse { events: vec![] });
     let mut seen = std::collections::HashSet::new();
-    resp.events.iter()
+    resp.events
+        .iter()
         .filter(|e| e.status.as_deref() != Some("cancelled"))
         .filter(|e| seen.insert(e.id.clone()))
         .map(event_to_record)
@@ -103,21 +107,29 @@ fn event_to_record(event: &CalEvent) -> Record {
     let id = Record::make_id(Source::Calendar, &event.id);
     let created = parse_event_time(&event.start);
     // The change feed orders by updated_at, so it must be the last edit, never a future start time.
-    let updated = event.updated.as_deref()
+    let updated = event
+        .updated
+        .as_deref()
         .and_then(|u| DateTime::parse_from_rfc3339(u).ok())
         .map_or_else(|| created.min(Utc::now()), |d| d.with_timezone(&Utc));
     let title = event.summary.clone().unwrap_or_default();
     let content = event.description.clone().unwrap_or_else(|| title.clone());
 
-    let author = event.organizer.as_ref()
+    let author = event
+        .organizer
+        .as_ref()
         .and_then(|o| o.email.clone())
         .unwrap_or_default();
 
-    let participants: Vec<String> = event.attendees.as_ref()
+    let participants: Vec<String> = event
+        .attendees
+        .as_ref()
         .map(|a| a.iter().filter_map(|att| att.email.clone()).collect())
         .unwrap_or_default();
 
-    let response_status = event.attendees.as_ref()
+    let response_status = event
+        .attendees
+        .as_ref()
         .and_then(|a| a.iter().find(|att| att.is_self.unwrap_or(false)))
         .and_then(|att| att.response_status.clone())
         .unwrap_or_default();
@@ -142,13 +154,20 @@ fn event_to_record(event: &CalEvent) -> Record {
 fn parse_event_time(start: &EventTime) -> DateTime<Utc> {
     start.date_time.as_ref().map_or_else(
         || {
-            start.date.as_ref().and_then(|d| {
-                NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()
-                    .and_then(|nd| nd.and_hms_opt(0, 0, 0))
-                    .map(|ndt| ndt.and_utc())
-            }).unwrap_or_else(Utc::now)
+            start
+                .date
+                .as_ref()
+                .and_then(|d| {
+                    NaiveDate::parse_from_str(d, "%Y-%m-%d")
+                        .ok()
+                        .and_then(|nd| nd.and_hms_opt(0, 0, 0))
+                        .map(|ndt| ndt.and_utc())
+                })
+                .unwrap_or_else(Utc::now)
         },
-        |dt| DateTime::parse_from_rfc3339(dt).map_or_else(|_| Utc::now(), |d| d.with_timezone(&Utc)),
+        |dt| {
+            DateTime::parse_from_rfc3339(dt).map_or_else(|_| Utc::now(), |d| d.with_timezone(&Utc))
+        },
     )
 }
 
@@ -241,7 +260,10 @@ mod tests {
     #[test]
     fn meeting_maps_attendees_and_organizer() {
         let records = parse_records(SAMPLE);
-        let meeting = records.iter().find(|r| r.title == "Auth Migration Discussion").unwrap();
+        let meeting = records
+            .iter()
+            .find(|r| r.title == "Auth Migration Discussion")
+            .unwrap();
         assert_eq!(meeting.id, "calendar-evt1");
         assert_eq!(meeting.source, Source::Calendar);
         assert_eq!(meeting.kind, Kind::Event);
@@ -251,7 +273,10 @@ mod tests {
         assert_eq!(meeting.url, "https://cal/evt1");
         // responseStatus of the "self" attendee is surfaced as a tag.
         assert!(meeting.tags.contains(&"needsAction".to_string()));
-        assert_eq!(meeting.created_at, "2026-06-20T09:00:00Z".parse::<DateTime<Utc>>().unwrap());
+        assert_eq!(
+            meeting.created_at,
+            "2026-06-20T09:00:00Z".parse::<DateTime<Utc>>().unwrap()
+        );
     }
 
     #[test]
@@ -263,18 +288,29 @@ mod tests {
              "start": {"dateTime": "2099-01-01T09:00:00Z"}}
         ]}"#;
         let records = parse_records(json);
-        assert_eq!(records[0].updated_at, "2026-09-01T08:00:00Z".parse::<DateTime<Utc>>().unwrap());
-        assert_eq!(records[0].created_at, "2099-01-01T09:00:00Z".parse::<DateTime<Utc>>().unwrap());
+        assert_eq!(
+            records[0].updated_at,
+            "2026-09-01T08:00:00Z".parse::<DateTime<Utc>>().unwrap()
+        );
+        assert_eq!(
+            records[0].created_at,
+            "2099-01-01T09:00:00Z".parse::<DateTime<Utc>>().unwrap()
+        );
         assert!(records[1].updated_at <= Utc::now());
     }
 
     #[test]
     fn all_day_event_parses_to_midnight_utc() {
         let records = parse_records(SAMPLE);
-        let holiday = records.iter().find(|r| r.title == "Company Holiday").unwrap();
-        assert_eq!(holiday.created_at, "2026-06-21T00:00:00Z".parse::<DateTime<Utc>>().unwrap());
+        let holiday = records
+            .iter()
+            .find(|r| r.title == "Company Holiday")
+            .unwrap();
+        assert_eq!(
+            holiday.created_at,
+            "2026-06-21T00:00:00Z".parse::<DateTime<Utc>>().unwrap()
+        );
         // No description → content falls back to the title.
         assert_eq!(holiday.content, "Company Holiday");
     }
 }
-

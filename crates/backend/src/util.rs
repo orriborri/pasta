@@ -12,7 +12,14 @@ pub fn log_dir() -> PathBuf {
 pub fn log(agent: &str, msg: &str) {
     let path = log_dir().join("scheduler.log");
     if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
-        writeln!(f, "[{}] [{}] {}", Local::now().format("%Y-%m-%d %H:%M:%S"), agent, msg).ok();
+        writeln!(
+            f,
+            "[{}] [{}] {}",
+            Local::now().format("%Y-%m-%d %H:%M:%S"),
+            agent,
+            msg
+        )
+        .ok();
     }
 }
 

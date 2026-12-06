@@ -13,7 +13,9 @@ pub async fn run(event_tx: Option<EventTx>) {
     let outcome = match tokio::time::timeout(
         tokio::time::Duration::from_secs(300),
         kb_sync::fetch_outcome(sources),
-    ).await {
+    )
+    .await
+    {
         Ok(Ok(r)) => r,
         Ok(Err(e)) => {
             log("native-fetchers", &format!("fetch failed: {e}"));
@@ -28,14 +30,15 @@ pub async fn run(event_tx: Option<EventTx>) {
     // Write .feeds/ markdown BEFORE indexing (feeds update even if indexing fails).
     // Only successful source snapshots are replaced; failed sources retain
     // their last known-good feed.
-    if let Err(e) =
-        kb_sync::write_feeds_for_sources(&outcome.records, &outcome.successful_sources)
+    if let Err(e) = kb_sync::write_feeds_for_sources(&outcome.records, &outcome.successful_sources)
     {
         tracing::warn!("feed write failed: {e}");
     }
 
     // Generate daily note
-    if let Err(e) = crate::vault_organize::generate_daily().await {
+    if let Err(e) =
+        crate::vault_organize::generate_daily(&pasta_common::vault::Vault::from_config()).await
+    {
         tracing::warn!("daily note generation failed: {e}");
     }
 

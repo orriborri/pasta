@@ -18,7 +18,9 @@ impl NormalizeStage {
 }
 
 impl PipelineStage for NormalizeStage {
-    fn name(&self) -> &'static str { "normalize" }
+    fn name(&self) -> &'static str {
+        "normalize"
+    }
 
     fn process(&self, mut records: Vec<Record>) -> Result<Vec<Record>> {
         for r in &mut records {

@@ -26,16 +26,22 @@ async fn handle_client(stream: UnixStream, state: AppState) {
     let (tx, mut rx) = mpsc::unbounded_channel::<Event>();
 
     // Register event sender
-    { state.connection.lock().await.event_tx = Some(tx.clone()); }
+    {
+        state.connection.lock().await.event_tx = Some(tx.clone());
+    }
 
     // Send initial state
     let snapshot = build_state_snapshot(&state).await;
-    if send_event(&mut writer, &snapshot).await.is_err() { return; }
+    if send_event(&mut writer, &snapshot).await.is_err() {
+        return;
+    }
 
     // Writer task: forward events to client
     let write_handle = tokio::spawn(async move {
         while let Some(evt) = rx.recv().await {
-            if send_event(&mut writer, &evt).await.is_err() { break; }
+            if send_event(&mut writer, &evt).await.is_err() {
+                break;
+            }
         }
     });
 
@@ -62,25 +68,47 @@ async fn handle_client(stream: UnixStream, state: AppState) {
 pub async fn build_state_snapshot(state: &AppState) -> Event {
     let sched = state.scheduler.lock().await;
     let config = &pasta_common::config::get().schedules;
-    let native_schedules: Vec<ipc::NativeSchedule> = pasta_common::data::KNOWN_NATIVE_SCHEDULES.iter().map(|&name| {
-        let interval = config.get(name).map_or(60, |e| e.interval_minutes);
-        let last_run = sched.last_run.get(name)
-            .or_else(|| if pasta_common::data::FETCH_GROUP_NAMES.contains(&name) { sched.last_run.get("fetch-cycle") } else { None })
-            .copied();
-        let running = sched.running_native.contains(name) || (pasta_common::data::FETCH_GROUP_NAMES.contains(&name) && sched.running_native.contains("fetch-cycle"));
-        ipc::NativeSchedule { name: name.to_string(), interval_minutes: interval, last_run, running }
-    }).collect();
+    let native_schedules: Vec<ipc::NativeSchedule> = pasta_common::data::KNOWN_NATIVE_SCHEDULES
+        .iter()
+        .map(|&name| {
+            let interval = config.get(name).map_or(60, |e| e.interval_minutes);
+            let last_run = sched
+                .last_run
+                .get(name)
+                .or_else(|| {
+                    if pasta_common::data::FETCH_GROUP_NAMES.contains(&name) {
+                        sched.last_run.get("fetch-cycle")
+                    } else {
+                        None
+                    }
+                })
+                .copied();
+            let running = sched.running_native.contains(name)
+                || (pasta_common::data::FETCH_GROUP_NAMES.contains(&name)
+                    && sched.running_native.contains("fetch-cycle"));
+            ipc::NativeSchedule {
+                name: name.to_string(),
+                interval_minutes: interval,
+                last_run,
+                running,
+            }
+        })
+        .collect();
     drop(sched);
 
+    let vault = pasta_common::vault::Vault::from_config();
     Event::State {
         native_schedules,
-        tasks: vault::load_tasks(),
-        feeds: vault::load_feeds(),
-        people: vault::load_people(),
+        tasks: vault::load_tasks(&vault),
+        feeds: vault::load_feeds(&vault),
+        people: vault::load_people(&vault),
     }
 }
 
-async fn send_event(writer: &mut BufWriter<tokio::net::unix::OwnedWriteHalf>, evt: &Event) -> Result<(), std::io::Error> {
+async fn send_event(
+    writer: &mut BufWriter<tokio::net::unix::OwnedWriteHalf>,
+    evt: &Event,
+) -> Result<(), std::io::Error> {
     let mut s = serde_json::to_string(evt).map_err(std::io::Error::other)?;
     s.push('\n');
     writer.write_all(s.as_bytes()).await?;

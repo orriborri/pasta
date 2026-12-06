@@ -12,7 +12,9 @@ use crate::PipelineStage;
 pub struct CrossSourceDedupeStage;
 
 impl PipelineStage for CrossSourceDedupeStage {
-    fn name(&self) -> &'static str { "cross-source-dedupe" }
+    fn name(&self) -> &'static str {
+        "cross-source-dedupe"
+    }
 
     /// Merge records sharing the same extracted entity (Linear issue or MR).
     ///
@@ -31,7 +33,9 @@ impl PipelineStage for CrossSourceDedupeStage {
         let mut result: Vec<Record> = Vec::new();
 
         for indices in entity_map.values() {
-            if indices.len() <= 1 { continue; }
+            if indices.len() <= 1 {
+                continue;
+            }
             // Merge: keep the first record, append content from others
             let primary_idx = indices[0];
             merged_indices.insert(primary_idx);
@@ -45,7 +49,12 @@ impl PipelineStage for CrossSourceDedupeStage {
                 }
                 if other.content != merged.content {
                     use std::fmt::Write;
-                    write!(merged.content, "\n\n[via {}] {}", other.source, other.content).ok();
+                    write!(
+                        merged.content,
+                        "\n\n[via {}] {}",
+                        other.source, other.content
+                    )
+                    .ok();
                 }
             }
             result.push(merged);
@@ -64,7 +73,8 @@ impl PipelineStage for CrossSourceDedupeStage {
 
 /// Extract the primary work-item entity from a record (Linear issue or MR).
 fn primary_entity(r: &Record) -> Option<String> {
-    r.entities.iter()
+    r.entities
+        .iter()
         .find(|e| e.starts_with("linear:") || e.starts_with("mr:"))
         .cloned()
 }

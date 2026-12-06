@@ -4,7 +4,6 @@
 //! 1. Backfill calls kb_sync::run directly (no subprocess)
 //! 2. Success/failure is properly reported to the client
 
-
 // Test 1: Backfill should call kb_sync::run, not spawn a subprocess
 #[tokio::test]
 async fn backfill_uses_kb_sync_library_directly() {
@@ -22,7 +21,7 @@ async fn backfill_reports_real_success() {
     //     Err(e) => tx.send(Event::Flash { message: format!("kb sync failed: {e}") }),
     // }
     // This test verifies the success path compiles correctly
-    
+
     let sources = &["slack"];
     match kb_sync::run(sources).await {
         Ok(_n) => {
@@ -41,10 +40,10 @@ async fn backfill_reports_real_failure() {
     // The implementation handles errors via:
     // Err(e) => tx.send(Event::Flash { message: format!("kb sync failed: {e}") })
     // This verifies the error type is compatible
-    
+
     let sources = &["nonexistent_source"];
     let result = kb_sync::run(sources).await;
-    
+
     // Even with invalid sources, kb_sync::run should return Ok(0) not an error
     // because fetchers skip unknown sources gracefully
     match result {
@@ -62,10 +61,10 @@ async fn backfill_handles_library_error_gracefully() {
     // This test verifies the error handling pattern in commands.rs
     // The actual error handling is tested by backfill_reports_real_failure
     // Here we just verify the error type can be formatted for the Flash message
-    
+
     let sources = &[];
     let result = kb_sync::run(sources).await;
-    
+
     // Empty sources should return Ok(0)
     match result {
         Ok(0) => {} // Expected - no sources to fetch

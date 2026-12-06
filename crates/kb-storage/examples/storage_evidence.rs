@@ -32,8 +32,12 @@ fn ms_since(start: Instant) -> f64 {
 async fn main() -> anyhow::Result<()> {
     // Same resolution rule as production (honours a configured data dir),
     // defaulting to ~/.kb — the store the evidence document measured.
-    let config = std::env::var("KB_DATA_DIR")
-        .map_or_else(|_| KbConfig::default(), |dir| KbConfig { data_dir: dir.into() });
+    let config = std::env::var("KB_DATA_DIR").map_or_else(
+        |_| KbConfig::default(),
+        |dir| KbConfig {
+            data_dir: dir.into(),
+        },
+    );
     println!("kb data_dir: {}", config.data_dir.display());
 
     embedder::init().await?;
@@ -64,11 +68,19 @@ async fn main() -> anyhow::Result<()> {
 
         // Hybrid results whose id is not in Tantivy's own top-`limit`.
         let t_ids: HashSet<&str> = t_hits.iter().map(|r| r.id.as_str()).collect();
-        let hybrid_only = h_hits.iter().filter(|r| !t_ids.contains(r.id.as_str())).count();
+        let hybrid_only = h_hits
+            .iter()
+            .filter(|r| !t_ids.contains(r.id.as_str()))
+            .count();
 
         println!(
             "{:<10} {:>7} {:>8.1} {:>7} {:>8.1} {:>18}",
-            q, t_hits.len(), t_ms, h_hits.len(), h_ms, hybrid_only
+            q,
+            t_hits.len(),
+            t_ms,
+            h_hits.len(),
+            h_ms,
+            hybrid_only
         );
     }
 

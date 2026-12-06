@@ -24,7 +24,8 @@ impl Default for LinearFetcher {
 impl LinearFetcher {
     #[must_use]
     pub fn new() -> Self {
-        let bin = std::env::var("LINEAR_API_PATH").unwrap_or_else(|_| DEFAULT_LINEAR_API.to_string());
+        let bin =
+            std::env::var("LINEAR_API_PATH").unwrap_or_else(|_| DEFAULT_LINEAR_API.to_string());
         Self { binary: bin }
     }
 
@@ -41,41 +42,47 @@ impl LinearFetcher {
         let issues = self.fetch_issues().await;
         info!(count = issues.len(), "linear issues fetched");
 
-        let records = issues.into_iter().map(|issue| {
-            let id = Record::make_id(Source::Linear, &issue.identifier);
-            let status = issue.state.as_ref().map_or("", |s| s.name.as_str());
-            let project = issue.project.as_ref().map_or("", |p| p.name.as_str());
+        let records = issues
+            .into_iter()
+            .map(|issue| {
+                let id = Record::make_id(Source::Linear, &issue.identifier);
+                let status = issue.state.as_ref().map_or("", |s| s.name.as_str());
+                let project = issue.project.as_ref().map_or("", |p| p.name.as_str());
 
-            let mut content = format!("**Status**: {status} | **Project**: {project}\n\n");
-            if let Some(desc) = &issue.description {
-                content.push_str(desc);
-            }
-            if let Some(comments) = &issue.comments {
-                for c in &comments.nodes {
-                    let who = c.user.as_ref().map_or("?", |u| u.name.as_str());
-                    write!(content, "\n\n**{who}**: {}", c.body).ok();
+                let mut content = format!("**Status**: {status} | **Project**: {project}\n\n");
+                if let Some(desc) = &issue.description {
+                    content.push_str(desc);
                 }
-            }
+                if let Some(comments) = &issue.comments {
+                    for c in &comments.nodes {
+                        let who = c.user.as_ref().map_or("?", |u| u.name.as_str());
+                        write!(content, "\n\n**{who}**: {}", c.body).ok();
+                    }
+                }
 
-            let updated = issue.updated_at.as_deref()
-                .and_then(|s| DateTime::parse_from_rfc3339(s).ok()).map_or_else(Utc::now, |dt| dt.with_timezone(&Utc));
+                let updated = issue
+                    .updated_at
+                    .as_deref()
+                    .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                    .map_or_else(Utc::now, |dt| dt.with_timezone(&Utc));
 
-            Record {
-                id,
-                source: Source::Linear,
-                kind: Kind::Issue,
-                title: format!("{} {}", issue.identifier, issue.title),
-                content,
-                author: String::new(),
-                participants: vec![],
-                created_at: updated,
-                updated_at: updated,
-                url: format!("https://linear.app/issue/{}", issue.identifier),
-                thread_id: String::new(),
-                entities: vec![issue.identifier.clone()],
-                tags: vec![status.to_string(), project.to_string()],
-            }
-        }).collect();
+                Record {
+                    id,
+                    source: Source::Linear,
+                    kind: Kind::Issue,
+                    title: format!("{} {}", issue.identifier, issue.title),
+                    content,
+                    author: String::new(),
+                    participants: vec![],
+                    created_at: updated,
+                    updated_at: updated,
+                    url: format!("https://linear.app/issue/{}", issue.identifier),
+                    thread_id: String::new(),
+                    entities: vec![issue.identifier.clone()],
+                    tags: vec![status.to_string(), project.to_string()],
+                }
+            })
+            .collect();
 
         Ok(records)
     }
@@ -89,21 +96,36 @@ impl LinearFetcher {
             .await
             .ok();
         let Some(output) = output else { return vec![] };
-        if !output.status.success() { return vec![]; }
+        if !output.status.success() {
+            return vec![];
+        }
         let json = String::from_utf8_lossy(&output.stdout);
         let resp: Resp = serde_json::from_str(&json).unwrap_or(Resp { data: None });
-        resp.data.and_then(|d| d.viewer).and_then(|v| v.assigned_issues).map(|c| c.nodes).unwrap_or_default()
+        resp.data
+            .and_then(|d| d.viewer)
+            .and_then(|v| v.assigned_issues)
+            .map(|c| c.nodes)
+            .unwrap_or_default()
     }
 }
 
 #[derive(Deserialize)]
-struct Resp { data: Option<Data> }
+struct Resp {
+    data: Option<Data>,
+}
 #[derive(Deserialize)]
-struct Data { viewer: Option<Viewer> }
+struct Data {
+    viewer: Option<Viewer>,
+}
 #[derive(Deserialize)]
-struct Viewer { #[serde(rename = "assignedIssues")] assigned_issues: Option<IssueConn> }
+struct Viewer {
+    #[serde(rename = "assignedIssues")]
+    assigned_issues: Option<IssueConn>,
+}
 #[derive(Deserialize)]
-struct IssueConn { nodes: Vec<Issue> }
+struct IssueConn {
+    nodes: Vec<Issue>,
+}
 #[derive(Deserialize)]
 struct Issue {
     identifier: String,
@@ -118,15 +140,29 @@ struct Issue {
     comments: Option<CommentConn>,
 }
 #[derive(Deserialize)]
-struct St { name: String }
+struct St {
+    name: String,
+}
 #[derive(Deserialize)]
-struct Proj { name: String }
+struct Proj {
+    name: String,
+}
 #[derive(Deserialize)]
-struct CommentConn { nodes: Vec<Comment> }
+struct CommentConn {
+    nodes: Vec<Comment>,
+}
 #[derive(Deserialize)]
-struct Comment { body: String, user: Option<CommentUser>, #[allow(dead_code)] #[serde(rename = "createdAt")] created_at: Option<String> }
+struct Comment {
+    body: String,
+    user: Option<CommentUser>,
+    #[allow(dead_code)]
+    #[serde(rename = "createdAt")]
+    created_at: Option<String>,
+}
 #[derive(Deserialize)]
-struct CommentUser { name: String }
+struct CommentUser {
+    name: String,
+}
 
 #[cfg(test)]
 mod tests {

@@ -2,21 +2,29 @@ use anyhow::Result;
 use chrono::Local;
 use kb_core::{Record, Source, SyncState};
 use kb_storage::{embedder, ParquetStore, TextIndex, VectorStore};
-use pasta_common::vault::VaultLayout;
+use pasta_common::vault::Vault;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tracing::info;
 
 /// Sources that can be synced.
-pub const ALL_SOURCES: &[&str] = &["slack", "gmail", "linear", "gitlab", "git", "vault", "calendar", "gdocs", "assistant"];
+pub const ALL_SOURCES: &[&str] = &[
+    "slack",
+    "gmail",
+    "linear",
+    "gitlab",
+    "git",
+    "vault",
+    "calendar",
+    "gdocs",
+    "assistant",
+];
 
-/// Returns the feeds directory path using `VaultLayout`.
-/// This ensures the feeds directory is always relative to the configured vault path.
+/// The `.feeds/` directory of `vault`.
 #[must_use]
-pub fn feeds_dir() -> PathBuf {
-    let vault_path = Path::new(&pasta_common::config::get().general.vault_path);
-    VaultLayout::new(vault_path).feeds()
+pub fn feeds_dir(vault: &Vault) -> PathBuf {
+    vault.feeds()
 }
 
 /// Fetch records plus the sources that completed successfully.
@@ -47,13 +55,12 @@ pub async fn fetch_outcome(sources: &[&str]) -> Result<FetchOutcome> {
 /// # Errors
 /// Returns error if any fetcher fails critically.
 pub async fn fetch_with_lookback(sources: &[&str], lookback_days: i64) -> Result<Vec<Record>> {
-    Ok(fetch_outcome_with_lookback(sources, lookback_days).await?.records)
+    Ok(fetch_outcome_with_lookback(sources, lookback_days)
+        .await?
+        .records)
 }
 
-async fn fetch_outcome_with_lookback(
-    sources: &[&str],
-    lookback_days: i64,
-) -> Result<FetchOutcome> {
+async fn fetch_outcome_with_lookback(sources: &[&str], lookback_days: i64) -> Result<FetchOutcome> {
     let config = pasta_common::config::kb_config();
     let parquet = ParquetStore::new(&config);
 
@@ -67,26 +74,44 @@ async fn fetch_outcome_with_lookback(
         // expired credential) must NOT abort the whole cycle — log it and
         // continue so the remaining sources still produce feeds/records.
         let result: Result<Vec<Record>> = match *src {
-            "slack" => kb_fetchers::slack::SlackFetcher::new().with_lookback_days(lookback_days).fetch(&state).await,
+            "slack" => {
+                kb_fetchers::slack::SlackFetcher::new()
+                    .with_lookback_days(lookback_days)
+                    .fetch(&state)
+                    .await
+            }
             "gmail" => kb_fetchers::gmail::GmailFetcher::new().fetch(&state).await,
-            "linear" => kb_fetchers::linear::LinearFetcher::new().fetch(&state).await,
-            "gitlab" => kb_fetchers::gitlab::GitLabFetcher::new().fetch(&state).await,
+            "linear" => {
+                kb_fetchers::linear::LinearFetcher::new()
+                    .fetch(&state)
+                    .await
+            }
+            "gitlab" => {
+                kb_fetchers::gitlab::GitLabFetcher::new()
+                    .fetch(&state)
+                    .await
+            }
             "git" => {
-                let repos = pasta_common::config::get().repos.iter().map(|r| r.path.clone()).collect();
+                let repos = pasta_common::config::get()
+                    .repos
+                    .iter()
+                    .map(|r| r.path.clone())
+                    .collect();
                 kb_fetchers::git::GitFetcher::new(repos).fetch(&state)
             }
-            "vault" => {
-                let vault_path = &pasta_common::config::get().general.vault_path;
-                kb_fetchers::vault::VaultFetcher::new(vault_path).fetch()
-            }
+            "vault" => kb_fetchers::vault::VaultFetcher::new(Vault::from_config()).fetch(),
             "calendar" => {
                 let cal_ids = pasta_common::config::get().gog.calendar_ids.clone();
                 kb_fetchers::calendar::CalendarFetcher::new()
                     .with_calendar_ids(cal_ids)
-                    .fetch(&state).await
+                    .fetch(&state)
+                    .await
             }
             "gmail-evidence" => kb_fetchers::gmail::GmailFetcher::new().retained_records(),
-            "assistant" => std::env::var_os("PASTA_ASSISTANT_DATABASE").map_or_else(|| Ok(vec![]), |p| kb_fetchers::assistant::fetch(Path::new(&p))),
+            "assistant" => std::env::var_os("PASTA_ASSISTANT_DATABASE").map_or_else(
+                || Ok(vec![]),
+                |p| kb_fetchers::assistant::fetch(Path::new(&p)),
+            ),
             "gdocs" => kb_fetchers::gdocs::GdocsFetcher::new().fetch(&state).await,
             _ => continue,
         };
@@ -131,23 +156,38 @@ pub async fn sync_assistant_captures() -> Result<usize> {
 /// # Errors
 /// Returns errors for missing/corrupt evidence or failed index writes.
 pub async fn sync_gmail_evidence() -> Result<usize> {
-    index_with_vault_writes(kb_fetchers::gmail::GmailFetcher::new().retained_records()?, false).await
+    index_with_vault_writes(
+        kb_fetchers::gmail::GmailFetcher::new().retained_records()?,
+        false,
+    )
+    .await
 }
 
-async fn index_with_vault_writes(records: Vec<Record>, write_vault_metadata: bool) -> Result<usize> {
+async fn index_with_vault_writes(
+    records: Vec<Record>,
+    write_vault_metadata: bool,
+) -> Result<usize> {
     let config = pasta_common::config::kb_config();
     let parquet = ParquetStore::new(&config);
     // Save complete fetched records before any transformation or API call.
     parquet.write_changed(&records)?;
-    let vault_path = &pasta_common::config::get().general.vault_path;
+    let vault = Vault::from_config();
     // Revisit durable records on every cycle, even when fetch returns no new
     // records. Hashes describe completed indexes, never merely attempted writes.
     let state = SyncState::open(&config)?;
     let current = parquet.read_current()?;
-    let active_ids: std::collections::HashSet<_> = current.iter().map(|record| record.id.clone()).collect();
-    let retired: Vec<_> = parquet.read_latest()?.into_iter().filter(|record| !active_ids.contains(&record.id) && state.get_hash(&record.id).as_deref() != Some("retired:v1")).collect();
+    let active_ids: std::collections::HashSet<_> =
+        current.iter().map(|record| record.id.clone()).collect();
+    let retired: Vec<_> = parquet
+        .read_latest()?
+        .into_iter()
+        .filter(|record| {
+            !active_ids.contains(&record.id)
+                && state.get_hash(&record.id).as_deref() != Some("retired:v1")
+        })
+        .collect();
     let retired_ids: Vec<_> = retired.iter().map(|record| record.id.clone()).collect();
-    let all_records = kb_pipeline::prepare_evidence(current, vault_path);
+    let all_records = kb_pipeline::prepare_evidence(current, &vault);
 
     // Entity management
     let kb_cfg = &pasta_common::config::get().kb;
@@ -155,17 +195,20 @@ async fn index_with_vault_writes(records: Vec<Record>, write_vault_metadata: boo
         domains: kb_cfg.internal_domains.clone(),
         slack_is_internal: kb_cfg.internal_slack,
     };
-    let entity_mgr = kb_pipeline::entity_manager::EntityManager::new(vault_path, allowlist);
+    let entity_mgr = kb_pipeline::entity_manager::EntityManager::new(&vault, allowlist);
     if write_vault_metadata {
         let discoveries = entity_mgr.update_from_records(&all_records);
-        kb_pipeline::discoveries::surface_discoveries(vault_path, &discoveries);
+        kb_pipeline::discoveries::surface_discoveries(&vault, &discoveries);
     }
 
     // Hash filter unchanged records
-    let records: Vec<_> = all_records.into_iter().filter(|r| {
-        let hash = r.content_hash();
-        state.get_hash(&r.id).as_deref() != Some(hash.as_str())
-    }).collect();
+    let records: Vec<_> = all_records
+        .into_iter()
+        .filter(|r| {
+            let hash = r.content_hash();
+            state.get_hash(&r.id).as_deref() != Some(hash.as_str())
+        })
+        .collect();
 
     if records.is_empty() && retired_ids.is_empty() {
         return Ok(0);
@@ -186,7 +229,8 @@ async fn index_with_vault_writes(records: Vec<Record>, write_vault_metadata: boo
         graph.replace_records(&retired, &[])?;
         graph.replace_records(&records, &relations)?;
         Ok(())
-    }).await?;
+    })
+    .await?;
     for record in &retired {
         state.set_hash(&record.id, "retired:v1")?;
     }
@@ -211,8 +255,12 @@ async fn complete_indexing(
 /// # Errors
 /// Returns error if fetching or indexing fails.
 pub async fn run(sources: &[&str]) -> Result<usize> {
-    if sources == ["gmail-evidence"] { return sync_gmail_evidence().await; }
-    if sources == ["assistant"] { return sync_assistant_captures().await; }
+    if sources == ["gmail-evidence"] {
+        return sync_gmail_evidence().await;
+    }
+    if sources == ["assistant"] {
+        return sync_assistant_captures().await;
+    }
     let records = fetch_with_lookback(sources, 30).await?;
     index(records).await
 }
@@ -222,8 +270,7 @@ pub async fn run(sources: &[&str]) -> Result<usize> {
 /// # Errors
 /// Returns an error if the feeds directory or a feed file cannot be written.
 pub fn write_feeds(records: &[Record]) -> Result<()> {
-    let sources = ["slack", "gmail", "linear", "gitlab", "calendar"]
-        .map(ToString::to_string);
+    let sources = ["slack", "gmail", "linear", "gitlab", "calendar"].map(ToString::to_string);
     write_feeds_for_sources(records, &sources)
 }
 
@@ -233,11 +280,8 @@ pub fn write_feeds(records: &[Record]) -> Result<()> {
 ///
 /// # Errors
 /// Returns an error if the feeds directory or a feed file cannot be written.
-pub fn write_feeds_for_sources(
-    records: &[Record],
-    successful_sources: &[String],
-) -> Result<()> {
-    let feeds_path = feeds_dir();
+pub fn write_feeds_for_sources(records: &[Record], successful_sources: &[String]) -> Result<()> {
+    let feeds_path = feeds_dir(&Vault::from_config());
     fs::create_dir_all(&feeds_path)?;
     let now = Local::now().format("%Y-%m-%dT%H:%M");
 
@@ -253,13 +297,21 @@ pub fn write_feeds_for_sources(
 }
 
 fn feed_sources(successful_sources: &[String]) -> Vec<Source> {
-    [Source::Slack, Source::Gmail, Source::Linear, Source::GitLab, Source::Calendar]
-        .into_iter()
-        .filter(|source| {
-            let name = source.to_string();
-            successful_sources.iter().any(|successful| successful == &name)
-        })
-        .collect()
+    [
+        Source::Slack,
+        Source::Gmail,
+        Source::Linear,
+        Source::GitLab,
+        Source::Calendar,
+    ]
+    .into_iter()
+    .filter(|source| {
+        let name = source.to_string();
+        successful_sources
+            .iter()
+            .any(|successful| successful == &name)
+    })
+    .collect()
 }
 
 fn format_feed(records: &[&Record], source: Source) -> String {
@@ -276,8 +328,14 @@ fn format_feed(records: &[&Record], source: Source) -> String {
 fn format_slack_feed(records: &[&Record]) -> String {
     let mut body = String::new();
 
-    let dms: Vec<&&Record> = records.iter().filter(|r| r.tags.contains(&"dm".to_string())).collect();
-    let channels: Vec<&&Record> = records.iter().filter(|r| r.tags.contains(&"channel".to_string())).collect();
+    let dms: Vec<&&Record> = records
+        .iter()
+        .filter(|r| r.tags.contains(&"dm".to_string()))
+        .collect();
+    let channels: Vec<&&Record> = records
+        .iter()
+        .filter(|r| r.tags.contains(&"channel".to_string()))
+        .collect();
 
     body.push_str("## Unread DMs\n\n");
     if dms.is_empty() {
@@ -286,8 +344,11 @@ fn format_slack_feed(records: &[&Record]) -> String {
         // Group by thread_id (conversation)
         let mut seen_threads = std::collections::HashSet::new();
         for r in &dms {
-            if !seen_threads.insert(&r.thread_id) { continue; }
-            let thread_msgs: Vec<&&&Record> = dms.iter().filter(|m| m.thread_id == r.thread_id).collect();
+            if !seen_threads.insert(&r.thread_id) {
+                continue;
+            }
+            let thread_msgs: Vec<&&&Record> =
+                dms.iter().filter(|m| m.thread_id == r.thread_id).collect();
             let person = r.title.split(" - ").nth(1).unwrap_or(&r.author);
             let _ = writeln!(body, "**{person}**");
             for m in thread_msgs.iter().rev().take(3) {
@@ -304,9 +365,19 @@ fn format_slack_feed(records: &[&Record]) -> String {
     } else {
         let mut seen_threads = std::collections::HashSet::new();
         for r in &channels {
-            if !seen_threads.insert(&r.thread_id) { continue; }
-            let thread_msgs: Vec<&&&Record> = channels.iter().filter(|m| m.thread_id == r.thread_id).collect();
-            let ch_name = r.title.split(" - ").next().unwrap_or("?").trim_start_matches('#');
+            if !seen_threads.insert(&r.thread_id) {
+                continue;
+            }
+            let thread_msgs: Vec<&&&Record> = channels
+                .iter()
+                .filter(|m| m.thread_id == r.thread_id)
+                .collect();
+            let ch_name = r
+                .title
+                .split(" - ")
+                .next()
+                .unwrap_or("?")
+                .trim_start_matches('#');
             let _ = writeln!(body, "**#{}** ({} messages)", ch_name, thread_msgs.len());
             for m in thread_msgs.iter().rev().take(5) {
                 let text: String = m.content.chars().take(100).collect();
@@ -321,7 +392,8 @@ fn format_slack_feed(records: &[&Record]) -> String {
 fn format_gmail_feed(records: &[&Record]) -> String {
     let mut body = String::new();
 
-    let actionable: Vec<&&Record> = records.iter()
+    let actionable: Vec<&&Record> = records
+        .iter()
         .filter(|r| !r.tags.contains(&"Gitlab".to_string()))
         .take(50)
         .collect();
@@ -331,10 +403,17 @@ fn format_gmail_feed(records: &[&Record]) -> String {
         body.push_str("No actionable unread emails.\n");
     }
     for r in &actionable {
-        let _ = writeln!(body, "- **{}** — {} ({})", r.author, r.title, r.created_at.format("%b %d"));
+        let _ = writeln!(
+            body,
+            "- **{}** — {} ({})",
+            r.author,
+            r.title,
+            r.created_at.format("%b %d")
+        );
     }
 
-    let gitlab: Vec<&&Record> = records.iter()
+    let gitlab: Vec<&&Record> = records
+        .iter()
         .filter(|r| r.tags.contains(&"Gitlab".to_string()))
         .collect();
     if !gitlab.is_empty() {
@@ -360,7 +439,11 @@ fn format_linear_feed(records: &[&Record]) -> String {
         for r in records {
             let status = r.tags.first().map_or("-", String::as_str);
             let project = r.tags.get(1).map_or("-", String::as_str);
-            let link = if r.url.is_empty() { r.title.clone() } else { format!("[{}]({})", r.title, r.url) };
+            let link = if r.url.is_empty() {
+                r.title.clone()
+            } else {
+                format!("[{}]({})", r.title, r.url)
+            };
             let _ = writeln!(body, "| {link} | {status} | {project} |");
         }
     }
@@ -402,7 +485,12 @@ fn format_gitlab_feed(records: &[&Record]) -> String {
         .collect();
 
     let mut body = String::new();
-    write_section(&mut body, "Review Requested", "No reviews pending.", &review_requests);
+    write_section(
+        &mut body,
+        "Review Requested",
+        "No reviews pending.",
+        &review_requests,
+    );
     write_section(&mut body, "My MRs", "No open merge requests.", &authored);
     write_section(&mut body, "Todos / Mentions", "No pending todos.", &todos);
     body
@@ -419,7 +507,9 @@ fn format_calendar_feed(records: &[&Record]) -> String {
     let mut upcoming_events: Vec<&Record> = Vec::new();
 
     for r in records {
-        let local_date = Local.from_utc_datetime(&r.created_at.naive_utc()).date_naive();
+        let local_date = Local
+            .from_utc_datetime(&r.created_at.naive_utc())
+            .date_naive();
         if local_date == today {
             today_events.push(r);
         } else if local_date > today {
@@ -436,7 +526,9 @@ fn format_calendar_feed(records: &[&Record]) -> String {
         body.push_str("No meetings today.\n");
     } else {
         for r in &today_events {
-            let local_time = Local.from_utc_datetime(&r.created_at.naive_utc()).format("%H:%M");
+            let local_time = Local
+                .from_utc_datetime(&r.created_at.naive_utc())
+                .format("%H:%M");
             let _ = writeln!(body, "- **{}** — {}", r.title, local_time);
             if !r.content.is_empty() && r.content != r.title {
                 let preview: String = r.content.chars().take(80).collect();
@@ -451,7 +543,12 @@ fn format_calendar_feed(records: &[&Record]) -> String {
     } else {
         for r in upcoming_events.iter().take(15) {
             let local_dt = Local.from_utc_datetime(&r.created_at.naive_utc());
-            let _ = writeln!(body, "- **{}** — {}", r.title, local_dt.format("%a %b %d %H:%M"));
+            let _ = writeln!(
+                body,
+                "- **{}** — {}",
+                r.title,
+                local_dt.format("%a %b %d %H:%M")
+            );
         }
     }
     body
@@ -459,20 +556,43 @@ fn format_calendar_feed(records: &[&Record]) -> String {
 
 async fn embed_and_upsert(vector: &VectorStore, records: &[Record]) -> Result<()> {
     for (i, chunk) in records.chunks(50).enumerate() {
-        let texts: Vec<String> = chunk.iter().map(|r| {
-            if r.title.is_empty() { r.content.clone() }
-            else { format!("{}\n{}", r.title, r.content) }
-        }).collect();
+        let texts: Vec<String> = chunk
+            .iter()
+            .map(|r| {
+                if r.title.is_empty() {
+                    r.content.clone()
+                } else {
+                    format!("{}\n{}", r.title, r.content)
+                }
+            })
+            .collect();
         let ids: Vec<String> = chunk.iter().map(|r| r.id.clone()).collect();
         let contents: Vec<String> = chunk.iter().map(|r| r.content.clone()).collect();
         let sources: Vec<String> = chunk.iter().map(|r| r.source.to_string()).collect();
         let titles: Vec<String> = chunk.iter().map(|r| r.title.clone()).collect();
-        let created_ats: Vec<String> = chunk.iter().map(|r| r.created_at.format("%Y-%m-%d %H:%M").to_string()).collect();
+        let created_ats: Vec<String> = chunk
+            .iter()
+            .map(|r| r.created_at.format("%Y-%m-%d %H:%M").to_string())
+            .collect();
         let urls: Vec<String> = chunk.iter().map(|r| r.url.clone()).collect();
 
         let embeddings = embedder::embed_batch(&texts).await?;
-        vector.upsert(&ids, &contents, &sources, &titles, &created_ats, &urls, embeddings).await?;
-        info!(batch = i + 1, total_batches = records.len().div_ceil(50), "embedded");
+        vector
+            .upsert(
+                &ids,
+                &contents,
+                &sources,
+                &titles,
+                &created_ats,
+                &urls,
+                embeddings,
+            )
+            .await?;
+        info!(
+            batch = i + 1,
+            total_batches = records.len().div_ceil(50),
+            "embedded"
+        );
     }
     Ok(())
 }
@@ -483,104 +603,120 @@ mod tests {
 
     #[tokio::test]
     async fn failed_index_is_retried_from_saved_evidence_after_fetch_cursor_commits() {
-        let directory = std::env::temp_dir().join(format!("kb-retry-{}-{}", std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-        let config = kb_core::KbConfig { data_dir: directory.clone() };
+        let directory = std::env::temp_dir().join(format!(
+            "kb-retry-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let config = kb_core::KbConfig {
+            data_dir: directory.clone(),
+        };
         let state = SyncState::open_staged(&config).unwrap();
         state.update_window("channel", "1", "2").unwrap();
-        assert!(SyncState::open(&config).unwrap().cursor("channel").is_none());
+        assert!(SyncState::open(&config)
+            .unwrap()
+            .cursor("channel")
+            .is_none());
         let time = chrono::Utc::now();
-        let record = Record { id: "slack-test".into(), source: Source::Slack,
-            kind: kb_core::Kind::Message, title: "Test".into(), content: "Full source body".into(),
-            author: String::new(), participants: vec![], created_at: time, updated_at: time,
-            url: String::new(), thread_id: String::new(), entities: vec![], tags: vec![] };
+        let record = Record {
+            id: "slack-test".into(),
+            source: Source::Slack,
+            kind: kb_core::Kind::Message,
+            title: "Test".into(),
+            content: "Full source body".into(),
+            author: String::new(),
+            participants: vec![],
+            created_at: time,
+            updated_at: time,
+            url: String::new(),
+            thread_id: String::new(),
+            entities: vec![],
+            tags: vec![],
+        };
         let parquet = ParquetStore::new(&config);
-        parquet.write_changed(std::slice::from_ref(&record)).unwrap();
+        parquet
+            .write_changed(std::slice::from_ref(&record))
+            .unwrap();
         state.commit_windows().unwrap();
-        assert_eq!(SyncState::open(&config).unwrap().cursor("channel").as_deref(), Some("2"));
+        assert_eq!(
+            SyncState::open(&config)
+                .unwrap()
+                .cursor("channel")
+                .as_deref(),
+            Some("2")
+        );
 
         let result = complete_indexing(&state, std::slice::from_ref(&record), async {
             // Simulate a vector failure after a successful text write.
             TextIndex::open(&config)?.upsert(std::slice::from_ref(&record))?;
             anyhow::bail!("injected vector failure")
-        }).await;
+        })
+        .await;
         assert!(result.is_err());
         assert!(state.get_hash(&record.id).is_none());
 
         // Restart, with no new fetched records: unfinished saved evidence is
         // still available and not marked completed.
         let restarted = SyncState::open(&config).unwrap();
-        let pending: Vec<_> = parquet.read_latest().unwrap().into_iter()
-            .filter(|r| restarted.get_hash(&r.id).as_deref() != Some(r.content_hash().as_str())).collect();
+        let pending: Vec<_> = parquet
+            .read_latest()
+            .unwrap()
+            .into_iter()
+            .filter(|r| restarted.get_hash(&r.id).as_deref() != Some(r.content_hash().as_str()))
+            .collect();
         assert_eq!(pending.len(), 1);
-        complete_indexing(&restarted, &pending, async { Ok(()) }).await.unwrap();
+        complete_indexing(&restarted, &pending, async { Ok(()) })
+            .await
+            .unwrap();
         assert_eq!(restarted.get_hash(&record.id), Some(record.content_hash()));
         let _ = fs::remove_dir_all(directory);
     }
 
     #[test]
     fn failed_raw_write_does_not_commit_fetch_cursor() {
-        let directory = std::env::temp_dir().join(format!("kb-write-failure-{}-{}", std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-        let config = kb_core::KbConfig { data_dir: directory.clone() };
+        let directory = std::env::temp_dir().join(format!(
+            "kb-write-failure-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let config = kb_core::KbConfig {
+            data_dir: directory.clone(),
+        };
         let state = SyncState::open_staged(&config).unwrap();
         state.update_window("channel", "1", "2").unwrap();
         fs::write(config.raw_dir(), "a file blocks the raw directory").unwrap();
         assert!(ParquetStore::new(&config).read_latest().is_err());
         drop(state); // failed source drops its staged cursors
-        assert!(SyncState::open(&config).unwrap().cursor("channel").is_none());
+        assert!(SyncState::open(&config)
+            .unwrap()
+            .cursor("channel")
+            .is_none());
         let _ = fs::remove_dir_all(directory);
     }
 
-    /// Test that kb-sync's `write_feeds` uses `VaultLayout` instead of hardcoded path
+    /// `.feeds/` is a folder directly under the vault root it is given.
     #[test]
-    fn write_feeds_uses_vault_layout_for_feeds_dir() {
-        // This test verifies that write_feeds uses VaultLayout::feeds() instead
-        // of a hardcoded absolute path like "/home/orre/Obsidian/Readpeak/.feeds"
-        
-        let feeds_path = feeds_dir();
-        
-        // The path should end with .feeds
-        assert!(feeds_path.to_string_lossy().ends_with("/.feeds"));
-        
-        // The path should be constructed from the vault path in config
-        let config = pasta_common::config::get();
-        let vault_path = Path::new(&config.general.vault_path);
-        assert_eq!(feeds_path, vault_path.join(".feeds"));
+    fn feeds_dir_is_under_the_vault_root() {
+        let root = std::env::temp_dir().join(format!("pasta-feeds-root-{}", std::process::id()));
+        let vault = Vault::new(&root);
+
+        assert_eq!(feeds_dir(&vault), root.join(".feeds"));
     }
 
-    /// Test that kb-sync uses configured vault path from config
+    /// Each vault gets its own feeds folder, so a feeds write follows the vault it is given.
     #[test]
-    fn kb_sync_uses_configured_vault_path() {
-        // This test verifies that kb-sync uses the vault path from config
-        // rather than a hardcoded absolute path
-        
-        let config = pasta_common::config::get();
-        let vault_path = Path::new(&config.general.vault_path);
-        let feeds_path = feeds_dir();
-        
-        // The feeds directory should be a subdirectory of the vault path
-        assert!(feeds_path.starts_with(vault_path));
-        
-        // The path should be exactly vault_path/.feeds
-        assert_eq!(feeds_path, vault_path.join(".feeds"));
-    }
+    fn feeds_dir_follows_the_vault_it_is_given() {
+        let first = Vault::new("/scratch/vault-one");
+        let second = Vault::new("/scratch/vault-two");
 
-    /// Test that `feeds_dir` returns a vault-relative path
-    #[test]
-    fn feeds_dir_is_vault_relative() {
-        // This test verifies that feeds_dir() returns a path relative to
-        // the configured vault path, not an absolute hardcoded path
-        
-        let config = pasta_common::config::get();
-        let vault_path = Path::new(&config.general.vault_path);
-        let feeds_path = feeds_dir();
-        
-        // The path should start with the vault path
-        assert!(feeds_path.starts_with(vault_path));
-        
-        // The path should end with .feeds
-        assert!(feeds_path.to_string_lossy().ends_with("/.feeds"));
+        assert_eq!(feeds_dir(&first), Path::new("/scratch/vault-one/.feeds"));
+        assert_eq!(feeds_dir(&second), Path::new("/scratch/vault-two/.feeds"));
     }
 
     #[test]
@@ -613,8 +749,16 @@ mod tests {
             tags: vec![category.to_string()],
         };
         let records = [
-            record("Review MR", "https://gitlab.example/review", "category:review-request"),
-            record("My MR", "https://gitlab.example/authored", "category:authored"),
+            record(
+                "Review MR",
+                "https://gitlab.example/review",
+                "category:review-request",
+            ),
+            record(
+                "My MR",
+                "https://gitlab.example/authored",
+                "category:authored",
+            ),
             record("Mention", "https://gitlab.example/todo", "category:todo"),
         ];
         let refs: Vec<&Record> = records.iter().collect();

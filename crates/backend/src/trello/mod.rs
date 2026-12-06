@@ -18,10 +18,10 @@
 mod client;
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use pasta_common::note;
-use pasta_common::vault::{self, STATUS_DONE, STATUS_OPEN, STATUS_PENDING, STATUS_REJECTED, VaultLayout};
+use pasta_common::vault::{self, Vault, STATUS_DONE, STATUS_OPEN, STATUS_PENDING, STATUS_REJECTED};
 
 use crate::util::log;
 use client::{Card, TrelloClient};
@@ -75,20 +75,20 @@ impl TaskFile {
 /// # Errors
 /// Returns an error when Trello is unreachable or the board cannot be read.
 /// Per-card failures are logged and skipped so one bad card cannot stall the run.
-pub async fn sync() -> anyhow::Result<()> {
+pub async fn sync(vault: &Vault) -> anyhow::Result<()> {
     if !pasta_common::config::get().trello.enabled {
         return Ok(());
     }
     let trello = TrelloClient::from_config()?;
     let lists = ensure_lists(&trello).await?;
     let cards = trello.cards().await?;
-    let mut files = load_task_files();
+    let mut files = load_task_files(vault);
 
     let by_id: HashMap<&str, &Card> = cards.iter().map(|c| (c.id.as_str(), c)).collect();
     let mut stats = Stats::default();
 
     pull_card_changes(&mut files, &by_id, &lists, &mut stats);
-    adopt_new_cards(&cards, &lists, &mut stats);
+    adopt_new_cards(vault, &cards, &lists, &mut stats);
     push_task_changes(&trello, &mut files, &by_id, &lists, &mut stats).await;
 
     log("trello", &stats.to_string());
@@ -121,7 +121,10 @@ async fn ensure_lists(trello: &TrelloClient) -> anyhow::Result<HashMap<String, S
     let mut by_name: HashMap<String, String> =
         existing.into_iter().map(|l| (l.name, l.id)).collect();
 
-    let wanted = COLUMNS.iter().map(|(name, _)| *name).chain(std::iter::once(LIST_DONE));
+    let wanted = COLUMNS
+        .iter()
+        .map(|(name, _)| *name)
+        .chain(std::iter::once(LIST_DONE));
     for name in wanted {
         if !by_name.contains_key(name) {
             let created = trello.create_list(name).await?;
@@ -139,11 +142,15 @@ fn pull_card_changes(
     lists: &HashMap<String, String>,
     stats: &mut Stats,
 ) {
-    let list_names: HashMap<&str, &str> =
-        lists.iter().map(|(name, id)| (id.as_str(), name.as_str())).collect();
+    let list_names: HashMap<&str, &str> = lists
+        .iter()
+        .map(|(name, id)| (id.as_str(), name.as_str()))
+        .collect();
 
     for file in files.iter_mut() {
-        let Some(card_id) = file.card_id.clone() else { continue };
+        let Some(card_id) = file.card_id.clone() else {
+            continue;
+        };
         let Some(card) = by_id.get(card_id.as_str()) else {
             // Card deleted outright. Unlink rather than drop the task — the push
             // phase recreates it, so a stray delete cannot lose work.
@@ -165,7 +172,10 @@ fn pull_card_changes(
         }
 
         if !card.closed && file.list_id.as_deref() != Some(card.id_list.as_str()) {
-            if let Some((status, tag)) = list_names.get(card.id_list.as_str()).and_then(|n| meaning(n)) {
+            if let Some((status, tag)) = list_names
+                .get(card.id_list.as_str())
+                .and_then(|n| meaning(n))
+            {
                 if file.status != status {
                     file.set("status", status);
                     file.status = status.to_string();
@@ -197,25 +207,29 @@ fn pull_card_changes(
 /// Adoption only considers the active lists. A card in Done with no task file is
 /// almost always a task `vault_manager` already archived out of `Tasks/`, so
 /// adopting it would resurrect finished work. Cards linked from anywhere in the
-/// vault — including `4. Archive/` — are likewise left alone.
+/// vault — including `Archive/` — are likewise left alone.
 fn adopt_new_cards(
+    vault: &Vault,
     cards: &[Card],
     lists: &HashMap<String, String>,
     stats: &mut Stats,
 ) {
-    let linked = linked_card_ids();
-    let list_names: HashMap<&str, &str> =
-        lists.iter().map(|(name, id)| (id.as_str(), name.as_str())).collect();
-    let vault = Path::new(vault::vault_path());
-    let layout = VaultLayout::new(vault);
-    let tasks_dir = layout.tasks();
+    let linked = linked_card_ids(vault);
+    let list_names: HashMap<&str, &str> = lists
+        .iter()
+        .map(|(name, id)| (id.as_str(), name.as_str()))
+        .collect();
+    let tasks_dir = vault.tasks();
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
 
     for card in cards.iter().filter(|c| !c.closed) {
         if linked.contains(&card.id) {
             continue;
         }
-        let Some((status, tag)) = list_names.get(card.id_list.as_str()).and_then(|n| meaning(n)) else {
+        let Some((status, tag)) = list_names
+            .get(card.id_list.as_str())
+            .and_then(|n| meaning(n))
+        else {
             continue;
         };
         if status == STATUS_DONE {
@@ -242,12 +256,10 @@ fn adopt_new_cards(
 
 /// Every card id referenced anywhere in the vault, so archived tasks are not
 /// re-adopted from their leftover cards.
-fn linked_card_ids() -> std::collections::HashSet<String> {
-    let vault = Path::new(vault::vault_path());
-    let layout = VaultLayout::new(vault);
-    [layout.tasks(), layout.archive()]
+fn linked_card_ids(vault: &Vault) -> std::collections::HashSet<String> {
+    [vault.tasks(), vault.archive()]
         .iter()
-        .flat_map(|dir| vault::walk_md_files(dir))
+        .flat_map(|dir| vault.walk_md(dir))
         .filter_map(|path| {
             let content = std::fs::read_to_string(path).ok()?;
             note::value(&content, "trello_card").filter(|s| !s.is_empty())
@@ -280,7 +292,9 @@ async fn push_task_changes(
             continue;
         }
 
-        let Some(list_id) = lists.get(target_list(&file.content, &file.status)) else { continue };
+        let Some(list_id) = lists.get(target_list(&file.content, &file.status)) else {
+            continue;
+        };
 
         match file.card_id.clone() {
             None => {
@@ -288,7 +302,10 @@ async fn push_task_changes(
                 if title.is_empty() {
                     continue;
                 }
-                match trello.create_card(list_id, &title, &description(&file.content)).await {
+                match trello
+                    .create_card(list_id, &title, &description(&file.content))
+                    .await
+                {
                     Ok(card) => {
                         file.set("trello_card", &card.id);
                         file.set("trello_list", &card.id_list);
@@ -325,7 +342,12 @@ fn target_list(content: &str, status: &str) -> &'static str {
         return LIST_DONE;
     }
     vault::column_tag(content)
-        .and_then(|tag| COLUMNS.iter().find(|(_, t)| *t == tag).map(|(name, _)| *name))
+        .and_then(|tag| {
+            COLUMNS
+                .iter()
+                .find(|(_, t)| *t == tag)
+                .map(|(name, _)| *name)
+        })
         .unwrap_or(DEFAULT_LIST)
 }
 
@@ -334,7 +356,8 @@ fn meaning(list_name: &str) -> Option<(&'static str, Option<&'static str>)> {
     if list_name == LIST_DONE {
         return Some((STATUS_DONE, None));
     }
-    COLUMNS.iter()
+    COLUMNS
+        .iter()
         .find(|(name, _)| *name == list_name)
         .map(|(_, tag)| (STATUS_OPEN, Some(*tag)))
 }
@@ -368,11 +391,10 @@ fn description(content: &str) -> String {
 
 /// Task files eligible for sync: everything under `Tasks/` with a `status`.
 /// Initiative parent files (no status) and Kanban boards are skipped.
-fn load_task_files() -> Vec<TaskFile> {
-    let vault = Path::new(vault::vault_path());
-    let layout = VaultLayout::new(vault);
-    let dir = layout.tasks();
-    vault::walk_md_files(&dir)
+fn load_task_files(vault: &Vault) -> Vec<TaskFile> {
+    let dir = vault.tasks();
+    vault
+        .walk_md(&dir)
         .into_iter()
         .filter_map(|path| {
             let content = std::fs::read_to_string(&path).ok()?;

@@ -33,9 +33,7 @@ impl Default for AppState {
 impl AppState {
     pub fn new() -> Self {
         Self {
-            connection: Arc::new(Mutex::new(ConnectionState {
-                event_tx: None,
-            })),
+            connection: Arc::new(Mutex::new(ConnectionState { event_tx: None })),
             scheduler: Arc::new(Mutex::new(SchedulerState {
                 last_run: HashMap::new(),
                 running_native: HashSet::new(),

@@ -2,7 +2,9 @@ use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{schemars, tool, tool_router, transport::stdio, ErrorData, ServiceExt};
 
 use kb_core::{EntityRef, RelationKind};
-use kb_query::{ChangePage, ContextView, EntityView, EvidenceView, RelatedView, SearchHit, TimelineEntry};
+use kb_query::{
+    ChangePage, ContextView, EntityView, EvidenceView, RelatedView, SearchHit, TimelineEntry,
+};
 use kb_storage::embedder;
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -109,16 +111,28 @@ struct KbServer;
 // rmcp routes tools through instance methods, including stateless handlers.
 #[allow(clippy::unused_self)]
 impl KbServer {
-    #[tool(description = "Rebuild Gmail indexes from verified retained local messages and attachment originals. Uses operator-configured evidence paths, makes no Gmail calls, and never writes vault metadata. Unsupported attachment formats remain metadata-only search records.")]
+    #[tool(
+        description = "Rebuild Gmail indexes from verified retained local messages and attachment originals. Uses operator-configured evidence paths, makes no Gmail calls, and never writes vault metadata. Unsupported attachment formats remain metadata-only search records."
+    )]
     async fn sync_gmail_evidence(&self) -> Result<Json<IndexSyncResponse>, ErrorData> {
-        let count = kb_sync::sync_gmail_evidence().await.map_err(|e| query_err(&e))?;
-        Ok(Json(IndexSyncResponse { indexed_records: count }))
+        let count = kb_sync::sync_gmail_evidence()
+            .await
+            .map_err(|e| query_err(&e))?;
+        Ok(Json(IndexSyncResponse {
+            indexed_records: count,
+        }))
     }
 
-    #[tool(description = "Import retained assistant captures into Pasta indexes. Uses operator-configured paths and never writes vault metadata. Failure does not mean indexing succeeded.")]
+    #[tool(
+        description = "Import retained assistant captures into Pasta indexes. Uses operator-configured paths and never writes vault metadata. Failure does not mean indexing succeeded."
+    )]
     async fn sync_assistant_captures(&self) -> Result<Json<IndexSyncResponse>, ErrorData> {
-        let count = kb_sync::sync_assistant_captures().await.map_err(|e| query_err(&e))?;
-        Ok(Json(IndexSyncResponse { indexed_records: count }))
+        let count = kb_sync::sync_assistant_captures()
+            .await
+            .map_err(|e| query_err(&e))?;
+        Ok(Json(IndexSyncResponse {
+            indexed_records: count,
+        }))
     }
 
     #[tool(

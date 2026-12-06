@@ -40,7 +40,10 @@ pub async fn init() -> Result<EmbedModel> {
         let resp = client
             .post(OPENAI_EMBED_URL)
             .header("Authorization", format!("Bearer {k}"))
-            .json(&OpenAIReq { model: OPENAI_MODEL, input: &["test".to_string()] })
+            .json(&OpenAIReq {
+                model: OPENAI_MODEL,
+                input: &["test".to_string()],
+            })
             .send()
             .await;
         match resp {
@@ -78,7 +81,10 @@ pub fn model_name() -> &'static str {
 /// Returns error if the embedding API call fails or returns empty.
 pub async fn embed(text: &str) -> Result<Vec<f32>> {
     let batch = embed_batch(&[text.to_string()]).await?;
-    batch.into_iter().next().ok_or_else(|| anyhow!("empty embedding response"))
+    batch
+        .into_iter()
+        .next()
+        .ok_or_else(|| anyhow!("empty embedding response"))
 }
 
 /// Embed a batch of texts using the locked model.
@@ -89,7 +95,9 @@ pub async fn embed(text: &str) -> Result<Vec<f32>> {
 /// # Panics
 /// Panics if called with `OpenAI` model but no API key is stored (should not happen after `init()`).
 pub async fn embed_batch(texts: &[String]) -> Result<Vec<Vec<f32>>> {
-    let locked = MODEL.get().ok_or_else(|| anyhow!("embedder not initialized — call init() first"))?;
+    let locked = MODEL
+        .get()
+        .ok_or_else(|| anyhow!("embedder not initialized — call init() first"))?;
     match locked.model {
         EmbedModel::OpenAI => embed_openai(texts, locked.key.as_deref().unwrap()).await,
         EmbedModel::Ollama => embed_ollama(texts).await,
@@ -97,11 +105,18 @@ pub async fn embed_batch(texts: &[String]) -> Result<Vec<Vec<f32>>> {
 }
 
 #[derive(Serialize)]
-struct OpenAIReq<'a> { model: &'a str, input: &'a [String] }
+struct OpenAIReq<'a> {
+    model: &'a str,
+    input: &'a [String],
+}
 #[derive(Deserialize)]
-struct OpenAIResp { data: Vec<OpenAIData> }
+struct OpenAIResp {
+    data: Vec<OpenAIData>,
+}
 #[derive(Deserialize)]
-struct OpenAIData { embedding: Vec<f32> }
+struct OpenAIData {
+    embedding: Vec<f32>,
+}
 
 async fn embed_openai(texts: &[String], key: &str) -> Result<Vec<Vec<f32>>> {
     let resp: OpenAIResp = reqwest::Client::builder()
@@ -109,31 +124,48 @@ async fn embed_openai(texts: &[String], key: &str) -> Result<Vec<Vec<f32>>> {
         .build()?
         .post(OPENAI_EMBED_URL)
         .header("Authorization", format!("Bearer {key}"))
-        .json(&OpenAIReq { model: OPENAI_MODEL, input: texts })
-        .send().await?
-        .json().await?;
+        .json(&OpenAIReq {
+            model: OPENAI_MODEL,
+            input: texts,
+        })
+        .send()
+        .await?
+        .json()
+        .await?;
     Ok(resp.data.into_iter().map(|d| d.embedding).collect())
 }
 
 #[derive(Serialize)]
-struct OllamaReq<'a> { model: &'a str, input: &'a [String] }
+struct OllamaReq<'a> {
+    model: &'a str,
+    input: &'a [String],
+}
 #[derive(Deserialize)]
-struct OllamaResp { embeddings: Vec<Vec<f32>> }
+struct OllamaResp {
+    embeddings: Vec<Vec<f32>>,
+}
 
 async fn embed_ollama(texts: &[String]) -> Result<Vec<Vec<f32>>> {
     let resp: OllamaResp = reqwest::Client::builder()
         .timeout(std::time::Duration::from_mins(1))
         .build()?
         .post(OLLAMA_URL)
-        .json(&OllamaReq { model: OLLAMA_MODEL, input: texts })
-        .send().await?
-        .json().await?;
+        .json(&OllamaReq {
+            model: OLLAMA_MODEL,
+            input: texts,
+        })
+        .send()
+        .await?
+        .json()
+        .await?;
     Ok(resp.embeddings)
 }
 
 fn api_key() -> Option<String> {
     std::env::var("OPENAI_API_KEY").ok().or_else(|| {
         let path = dirs::home_dir()?.join(".config/openai/api_key");
-        std::fs::read_to_string(path).ok().map(|s| s.trim().to_string())
+        std::fs::read_to_string(path)
+            .ok()
+            .map(|s| s.trim().to_string())
     })
 }

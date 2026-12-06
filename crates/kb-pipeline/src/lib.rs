@@ -1,15 +1,15 @@
-pub mod normalize;
-pub mod filter;
-pub mod dedupe;
-pub mod extract;
-pub mod summarize;
-pub mod cross_dedupe;
 pub mod chunk;
-pub mod registry;
+pub mod cross_dedupe;
+pub mod dedupe;
+pub mod discoveries;
 pub mod enrich;
 pub mod entity_manager;
-pub mod discoveries;
+pub mod extract;
+pub mod filter;
+pub mod normalize;
+pub mod registry;
 pub mod relation_extract;
+pub mod summarize;
 
 use anyhow::Result;
 use kb_core::Record;
@@ -65,11 +65,12 @@ impl Pipeline {
 /// Prepare one derived record per source record without filtering, merging, or
 /// truncating source bodies. Raw evidence is persisted before this is called.
 #[must_use]
-pub fn prepare_evidence(records: Vec<Record>, vault_path: impl AsRef<std::path::Path>) -> Vec<Record> {
-    let registry = std::sync::Arc::new(registry::EntityRegistry::load(&vault_path.as_ref().to_string_lossy()));
+pub fn prepare_evidence(records: Vec<Record>, vault: &pasta_common::vault::Vault) -> Vec<Record> {
+    let registry = std::sync::Arc::new(registry::EntityRegistry::load(vault));
     Pipeline::new(vec![
         Box::new(normalize::NormalizeStage::new(registry.clone())),
         Box::new(extract::ExtractStage::new()),
         Box::new(enrich::EnrichStage::new(registry)),
-    ]).run(records)
+    ])
+    .run(records)
 }

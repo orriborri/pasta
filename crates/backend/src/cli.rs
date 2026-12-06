@@ -1,30 +1,35 @@
 // Vault-organization and task-routing entrypoints. Knowledge-base sync/reindex
 // is owned by kb-engine (`kb sync`, `kb reindex`).
 
-use pasta_common::vault::VaultLayout;
-use std::path::Path;
+use pasta_common::vault::Vault;
 
 pub async fn daily() -> anyhow::Result<()> {
-    crate::vault_organize::generate_daily().await?;
+    crate::vault_organize::generate_daily(&Vault::from_config()).await?;
     Ok(())
 }
 
 pub async fn route_tasks() -> anyhow::Result<()> {
     // Auto-create initiative files + subfolders from Roadmap/ if missing in Tasks/
-    let vault = pasta_common::vault::vault_path();
-    let layout = VaultLayout::new(Path::new(vault));
-    let roadmap_dir = layout.roadmap();
-    let tasks_dir = layout.tasks();
+    let vault = Vault::from_config();
+    let roadmap_dir = vault.roadmap();
+    let tasks_dir = vault.tasks();
 
     if let Ok(entries) = std::fs::read_dir(&roadmap_dir) {
         for entry in entries.flatten() {
             let path = entry.path();
             if path.extension().is_some_and(|e| e == "md") {
-                let stem = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
+                let stem = path
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string();
                 let tasks_initiative = tasks_dir.join(format!("{}.md", stem));
                 let tasks_subfolder = tasks_dir.join(&stem);
                 if !tasks_initiative.exists() {
-                    let content = format!("---\nroadmap: \"[[Roadmap/{}]]\"\n---\n\n# {}\n", stem, stem);
+                    let content = format!(
+                        "---\nroadmap: \"[[Roadmap/{}]]\"\n---\n\n# {}\n",
+                        stem, stem
+                    );
                     std::fs::write(&tasks_initiative, content).ok();
                     eprintln!("  Created Tasks/{}.md", stem);
                 }
@@ -37,11 +42,10 @@ pub async fn route_tasks() -> anyhow::Result<()> {
     }
 
     // Run the sync routing logic
-    crate::fetchers::vault_manager::route_new_tasks_semantic().await;
+    crate::fetchers::vault_manager::route_new_tasks_semantic(&vault).await;
     eprintln!("  ✓ Route tasks complete");
     Ok(())
 }
-
 
 /// One-off Trello reconcile. Runs even when `[schedules.trello]` is disabled, as
 /// long as `[trello] enabled = true` and credentials are present.
@@ -50,7 +54,7 @@ pub async fn sync_trello() -> anyhow::Result<()> {
         eprintln!("  ! trello sync is disabled ([trello] enabled = false in ~/.pasta/config.toml)");
         return Ok(());
     }
-    crate::trello::sync().await?;
+    crate::trello::sync(&Vault::from_config()).await?;
     eprintln!("  ✓ Trello sync complete");
     Ok(())
 }

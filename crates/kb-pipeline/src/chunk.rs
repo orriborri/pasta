@@ -9,7 +9,9 @@ use crate::PipelineStage;
 pub struct ChunkStage;
 
 impl PipelineStage for ChunkStage {
-    fn name(&self) -> &'static str { "chunk" }
+    fn name(&self) -> &'static str {
+        "chunk"
+    }
 
     /// Group messages sharing a `thread_id` into single records.
     ///
@@ -42,12 +44,14 @@ impl PipelineStage for ChunkStage {
             let first = &msgs[0];
             let last = &msgs[msgs.len() - 1];
 
-            let content = msgs.iter()
+            let content = msgs
+                .iter()
                 .map(|m| format!("**{}**: {}", m.author, m.content))
                 .collect::<Vec<_>>()
                 .join("\n\n");
 
-            let participants: Vec<String> = msgs.iter()
+            let participants: Vec<String> = msgs
+                .iter()
                 .map(|m| m.author.clone())
                 .collect::<std::collections::HashSet<_>>()
                 .into_iter()
