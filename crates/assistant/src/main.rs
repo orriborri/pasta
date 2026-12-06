@@ -5,6 +5,7 @@ use clap::{Parser, Subcommand};
 use pasta_assistant::{
     folder_mappings::{FolderRequest, Rclone},
     gmail_labels::{Gog, LabelContext, LabelRequest},
+    jd_proposals::JdProposalRequest,
     Registry, Store, TaskEdit,
 };
 use std::{io::Read, path::PathBuf};
@@ -81,8 +82,40 @@ enum Command {
         #[command(subcommand)]
         command: FolderCommand,
     },
+    /// Proposed JD IDs for the `JDex` registry. Proposing is open to agents; approval is not.
+    Registry {
+        #[command(subcommand)]
+        command: RegistryCommand,
+    },
     RegistryCheck {
         path: PathBuf,
+    },
+}
+#[derive(Subcommand)]
+enum RegistryCommand {
+    /// Propose a `JdProposalRequest` JSON from stdin; the registry file is not changed.
+    Propose {
+        #[arg(long)]
+        registry: PathBuf,
+    },
+    /// Operator approval of the exact reviewed digest. Writes the registry, keeping a backup of the previous version. Not exposed through MCP.
+    Approve {
+        id: String,
+        #[arg(long)]
+        digest: String,
+        #[arg(long)]
+        registry: PathBuf,
+    },
+    /// Reject a pending proposal; the ID never enters the registry.
+    Reject {
+        id: String,
+    },
+    Show {
+        id: String,
+    },
+    List {
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
     },
 }
 #[derive(Subcommand)]
@@ -184,6 +217,29 @@ async fn folder_command(store: &mut Store, command: FolderCommand) -> Result<ser
         FolderCommand::List { limit } => serde_json::to_value(store.folder_mappings(limit)?)?,
     })
 }
+fn registry_command(store: &mut Store, command: RegistryCommand) -> Result<serde_json::Value> {
+    Ok(match command {
+        RegistryCommand::Propose { registry } => {
+            let mut input = String::new();
+            std::io::stdin()
+                .take(1024 * 1024 + 1)
+                .read_to_string(&mut input)?;
+            if input.len() > 1024 * 1024 {
+                bail!("JD ID proposal exceeds 1 MiB");
+            }
+            let request: JdProposalRequest = serde_json::from_str(&input)?;
+            serde_json::to_value(store.propose_jd_id(&registry, &request)?)?
+        }
+        RegistryCommand::Approve {
+            id,
+            digest,
+            registry,
+        } => serde_json::to_value(store.approve_jd_proposal(&id, &digest, &registry)?)?,
+        RegistryCommand::Reject { id } => serde_json::to_value(store.reject_jd_proposal(&id)?)?,
+        RegistryCommand::Show { id } => serde_json::to_value(store.jd_proposal(&id)?)?,
+        RegistryCommand::List { limit } => serde_json::to_value(store.jd_proposals(limit)?)?,
+    })
+}
 async fn label_command(store: &mut Store, command: LabelCommand) -> Result<serde_json::Value> {
     if let LabelCommand::List { limit } = &command {
         return Ok(serde_json::to_value(store.gmail_label_actions(*limit)?)?);
@@ -260,6 +316,7 @@ async fn main() -> Result<()> {
     let result = match cli.command {
         Command::Labels { command } => label_command(&mut store, command).await?,
         Command::Folders { command } => folder_command(&mut store, command).await?,
+        Command::Registry { command } => registry_command(&mut store, command)?,
         Command::Capture { source, source_id } => {
             let mut text = String::new();
             std::io::stdin()

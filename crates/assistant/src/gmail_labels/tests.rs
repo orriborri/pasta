@@ -368,3 +368,16 @@ async fn operator_can_reject_or_revoke_before_execution_without_provider_writes(
     assert!(store.approve_gmail_label(&plan.id, &plan.digest).is_err());
     assert_eq!(*fixture.provider.writes.lock().unwrap(), 0);
 }
+
+#[test]
+fn proposed_ids_are_not_gmail_label_targets() {
+    let registry = Registry::parse(
+        br#"{"entries":[
+  {"jd_id":"41.14","label":"Pilot","state":"proposed","gmail_label":true},
+  {"jd_id":"41.13","label":"Training","state":"approved","gmail_label":true}
+]}"#,
+    )
+    .unwrap();
+    assert!(allow(&registry, "41.14").is_err());
+    assert!(allow(&registry, "41.13").is_ok());
+}

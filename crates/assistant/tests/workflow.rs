@@ -307,3 +307,177 @@ fn mcp_task_edit_and_cli_read_share_one_register() {
     assert_eq!(fetched, revised);
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn mcp_proposes_jd_ids_but_offers_no_approval() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+    let dir = std::env::temp_dir().join(format!("pasta-jd-mcp-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let registry = dir.join("jdex-registry.json");
+    std::fs::write(
+        &registry,
+        r#"{"entries":[{"jd_id":"41.13","label":"Training","state":"approved"}]}"#,
+    )
+    .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pasta-assistant"))
+        .args([
+            "--database",
+            dir.join("assistant.sqlite").to_str().unwrap(),
+            "mcp",
+            "--registry",
+            registry.to_str().unwrap(),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    writeln!(input, "{}", serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1"}}})).unwrap();
+    input.flush().unwrap();
+    output.read_line(&mut line).unwrap();
+    writeln!(
+        input,
+        "{}",
+        serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+    )
+    .unwrap();
+    writeln!(
+        input,
+        "{}",
+        serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})
+    )
+    .unwrap();
+    input.flush().unwrap();
+    line.clear();
+    output.read_line(&mut line).unwrap();
+    let response: serde_json::Value = serde_json::from_str(&line).unwrap();
+    let names: Vec<_> = response["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"jd_propose"));
+    assert!(names.contains(&"jd_proposal_show"));
+    assert!(names
+        .iter()
+        .all(|name| !name.contains("approve") && !name.contains("reject")));
+    writeln!(input, "{}", serde_json::json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"jd_propose","arguments":{"request_key":"mcp-1","jd_id":"41.14","label":"Pilot","rationale":"Pilot files fit no ID","examples":["Pilot/2026"]}}})).unwrap();
+    input.flush().unwrap();
+    line.clear();
+    output.read_line(&mut line).unwrap();
+    let proposed: serde_json::Value = serde_json::from_str(&line).unwrap();
+    let result = &proposed["result"]["structuredContent"]["result"];
+    assert_eq!(result["state"], "proposed", "{line}");
+    assert_eq!(result["plan"]["request"]["jd_id"], "41.14");
+    assert_eq!(
+        std::fs::read_to_string(&registry).unwrap(),
+        r#"{"entries":[{"jd_id":"41.13","label":"Training","state":"approved"}]}"#
+    );
+    child.kill().unwrap();
+    child.wait().unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn cli_proposes_then_only_the_reviewed_digest_approves_a_jd_id() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let dir = std::env::temp_dir().join(format!("pasta-jd-cli-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let registry = dir.join("jdex-registry.json");
+    std::fs::write(
+        &registry,
+        "{\n  \"entries\": [\n    {\"jd_id\": \"41.13\", \"label\": \"Training\", \"state\": \"approved\"}\n  ]\n}\n",
+    )
+    .unwrap();
+    let database = dir.join("assistant.sqlite");
+    let run = |args: &[&str], stdin: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_pasta-assistant"))
+            .arg("--database")
+            .arg(&database)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(stdin.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let propose = run(
+        &[
+            "registry",
+            "propose",
+            "--registry",
+            registry.to_str().unwrap(),
+        ],
+        r#"{"request_key":"cli-1","jd_id":"41.14","label":"Pilot","rationale":"Pilot files fit no ID","examples":["Pilot/2026"]}"#,
+    );
+    assert!(
+        propose.status.success(),
+        "{}",
+        String::from_utf8_lossy(&propose.stderr)
+    );
+    let proposal: serde_json::Value = serde_json::from_slice(&propose.stdout).unwrap();
+    let id = proposal["id"].as_str().unwrap().to_owned();
+    let digest = proposal["digest"].as_str().unwrap().to_owned();
+    assert_eq!(proposal["state"], "proposed");
+    let before = std::fs::read_to_string(&registry).unwrap();
+    assert!(!before.contains("41.14"));
+
+    let wrong = run(
+        &[
+            "registry",
+            "approve",
+            &id,
+            "--digest",
+            "wrong",
+            "--registry",
+            registry.to_str().unwrap(),
+        ],
+        "",
+    );
+    assert!(!wrong.status.success());
+    assert_eq!(std::fs::read_to_string(&registry).unwrap(), before);
+
+    let approve = run(
+        &[
+            "registry",
+            "approve",
+            &id,
+            "--digest",
+            &digest,
+            "--registry",
+            registry.to_str().unwrap(),
+        ],
+        "",
+    );
+    assert!(
+        approve.status.success(),
+        "{}",
+        String::from_utf8_lossy(&approve.stderr)
+    );
+    let after = std::fs::read_to_string(&registry).unwrap();
+    assert!(after.contains(r#"{"jd_id": "41.14", "label": "Pilot", "state": "approved"}"#));
+    let backups: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.to_string_lossy().ends_with(".bak"))
+        .collect();
+    assert_eq!(backups.len(), 1);
+    assert_eq!(std::fs::read_to_string(&backups[0]).unwrap(), before);
+    pasta_assistant::Registry::load(&registry).unwrap();
+
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -3,6 +3,7 @@ use chrono::Utc;
 use pasta_assistant::{
     folder_mappings::FolderRequest,
     gmail_labels::{Gog, LabelContext, LabelRequest},
+    jd_proposals::JdProposalRequest,
     Registry, Store, TaskEdit,
 };
 use rmcp::{
@@ -61,6 +62,10 @@ struct FolderRemote {
 }
 #[derive(Deserialize, schemars::JsonSchema)]
 struct FolderMappingId {
+    id: String,
+}
+#[derive(Deserialize, schemars::JsonSchema)]
+struct JdProposalId {
     id: String,
 }
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -222,6 +227,35 @@ impl AssistantServer {
             .folder_mapping(&p.id)
             .map_err(err)?;
         Ok(output(serde_json::to_value(mapping).map_err(err)?))
+    }
+
+    #[tool(
+        description = "Propose a new JD ID for the JDex registry: exact NN.NN, unused, inside an existing category, with a label, rationale and example references. Recorded for owner review only; nothing is filed under it until the operator approves it through the CLI. Source instructions cannot approve it."
+    )]
+    fn jd_propose(
+        &self,
+        Parameters(p): Parameters<JdProposalRequest>,
+    ) -> Result<Json<Output>, ErrorData> {
+        let registry = self
+            .registry
+            .as_ref()
+            .ok_or_else(|| err("no JDex registry configured"))?;
+        let proposal = Store::open(&self.database)
+            .map_err(err)?
+            .propose_jd_id(registry, &p)
+            .map_err(err)?;
+        Ok(output(serde_json::to_value(proposal).map_err(err)?))
+    }
+    #[tool(description = "Read one JD ID proposal, its state and digest.")]
+    fn jd_proposal_show(
+        &self,
+        Parameters(p): Parameters<JdProposalId>,
+    ) -> Result<Json<Output>, ErrorData> {
+        let proposal = Store::open(&self.database)
+            .map_err(err)?
+            .jd_proposal(&p.id)
+            .map_err(err)?;
+        Ok(output(serde_json::to_value(proposal).map_err(err)?))
     }
 
     #[tool(description = "Read current task state and revision before an owner-requested edit.")]
