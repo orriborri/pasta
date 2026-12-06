@@ -37,8 +37,12 @@ Markdown generated from an **Original** so it can be searched. It is stored with
 _Avoid_: converted file, copy
 
 **Folder mapping**:
-An approved pairing of a cloud folder with one **JD ID**, so every file in that folder is filed there during migration.
+An approved pairing of a cloud folder with one **JD ID**, so every file in that folder is filed there during migration. A **mixed** folder mapping pairs no ID: its files are filed one by one, through **File proposals**.
 _Avoid_: rule, route
+
+**File proposal**:
+An approved pairing of one cloud file with a **JD ID** or the **Intake**, for a file whose folder has no whole-folder **Folder mapping**, or is mixed. A file proposal takes precedence over the folder mapping above it.
+_Avoid_: file rule, per-file mapping
 
 **Status**:
 Whether a note or task is open, active, waiting, done and so on, recorded as a property of the note rather than by where it is filed.

@@ -1,4 +1,4 @@
-//! Narrow rclone adapter: one read-only folder listing per scan, time-limited.
+//! Narrow rclone adapter: one read-only tree listing per scan, time-limited.
 use anyhow::{bail, Context, Result};
 use std::{
     path::{Path, PathBuf},
@@ -32,25 +32,25 @@ impl Rclone {
     pub fn program(&self) -> &Path {
         &self.executable
     }
-    /// Run `rclone lsjson --dirs-only -R NAME:` and return the raw stdout bytes.
+    /// Run `rclone lsjson -R NAME:` (folders and files) and return the raw stdout bytes.
     /// # Errors
     /// Fails if rclone cannot start, exits unsuccessfully, or exceeds the time limit.
-    pub async fn list_folders(&self, remote: &str) -> Result<Vec<u8>> {
+    pub async fn list_tree(&self, remote: &str) -> Result<Vec<u8>> {
         let mut command = tokio::process::Command::new(&self.executable);
         command
-            .args(["lsjson", "--dirs-only", "-R"])
+            .args(["lsjson", "-R"])
             .arg(format!("{remote}:"))
             .stdin(Stdio::null())
             .kill_on_drop(true);
         let output = tokio::time::timeout(LISTING_TIMEOUT, command.output())
             .await
-            .context("rclone folder listing timed out")?
+            .context("rclone tree listing timed out")?
             .with_context(|| format!("could not start {}", self.executable.display()))?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             let tail: String = stderr.trim().chars().rev().take(2000).collect();
             let tail: String = tail.chars().rev().collect();
-            bail!("rclone folder listing failed ({}): {tail}", output.status);
+            bail!("rclone tree listing failed ({}): {tail}", output.status);
         }
         Ok(output.stdout)
     }
