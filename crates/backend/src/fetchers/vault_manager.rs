@@ -477,7 +477,7 @@ fn route_new_tasks_sync(vault: &Vault) {
         }
 
         let content = fs::read_to_string(&path).unwrap_or_default();
-        // Pending tasks stay in Tasks/ until approved so they remain in the queue.
+        // Pending tasks stay in the tasks folder root until approved so they remain in the queue.
         if note::has_value(&content, "status", pasta_common::vault::STATUS_PENDING) {
             continue;
         }

@@ -16,10 +16,12 @@ Suggest a realistic plan for today. Return a short, ready-to-review draft, not a
 
 ## Gather
 
+Folders by role: `jdex-registry.json` at the vault root gives one management JD ID (`00.xx`–`09.xx`) each `"role"`: `journal`, `tasks` or `intake`. The **journal folder** is that JD ID's folder for `journal`, and the **tasks folder** the one for `tasks`. If the registry or a role is missing, say so and do not guess another folder.
+
 1. **Date:** today in `Europe/Helsinki`. On Monday, "yesterday" means Friday.
-2. **Today's note:** `0. Inbox/Daily/YYYY-MM-DD.md`. This root path is canonical: Obsidian and the Pasta pipeline both write there. If a copy also exists under `0. Inbox/Daily/YYYY-MM/`, read both and tell the user the note is split. Do not merge them unless asked.
+2. **Today's note:** `YYYY-MM-DD.md` at the root of the journal folder. This root path is canonical: Obsidian and the Pasta pipeline both write there. If a copy also exists in a `YYYY-MM/` subfolder of the journal folder, read both and tell the user the note is split. Do not merge them unless asked.
 3. **Previous working day's note:** its `🔄 Tomorrow's Prep` section and unchecked tasks carry over.
-4. **Tasks under `Tasks/`** (the Task Board is `Tasks/Task Board.md`):
+4. **Tasks in the tasks folder** (the Task Board is `Task Board.md` there):
    - Open checkboxes tagged `#today`, `#tomorrow` (from before today), and `#this-week`, plus `📅` due dates up to the end of this week.
    - Frontmatter `status` and `priority` of each task note (`priority: 1` is highest).
    - Skip `[x]`/`[X]` (done) and `[-]` (cancelled). A tag alone is weak evidence; an old `#today` on a task with no recent activity is probably stale, so check before recommending it.

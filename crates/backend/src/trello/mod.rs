@@ -70,10 +70,11 @@ impl TaskFile {
     }
 }
 
-/// Reconcile the vault's `Tasks/` tree with the configured Trello board.
+/// Reconcile the `tasks` role's folder with the configured Trello board.
 ///
 /// # Errors
-/// Returns an error when Trello is unreachable or the board cannot be read.
+/// Returns an error when the `tasks` role has no usable folder, Trello is
+/// unreachable or the board cannot be read.
 /// Per-card failures are logged and skipped so one bad card cannot stall the run.
 pub async fn sync(vault: &Vault) -> anyhow::Result<()> {
     if !pasta_common::config::get().trello.enabled {
@@ -206,7 +207,7 @@ fn pull_card_changes(
 /// Trello → vault, for cards with no task file yet (typed straight onto the board).
 ///
 /// Adoption only considers the active lists. A card in Done with no task file is
-/// almost always a task `vault_manager` already archived out of `Tasks/`, so
+/// almost always a task `vault_manager` already archived out of the tasks folder, so
 /// adopting it would resurrect finished work. Cards linked from anywhere in the
 /// vault — including `Archive/` — are likewise left alone.
 fn adopt_new_cards(

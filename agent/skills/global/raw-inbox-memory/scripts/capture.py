@@ -86,7 +86,7 @@ def intake_jd_id(vault: Path) -> str:
     if not isinstance(entries, list):
         raise CaptureError(f"JDex registry {registry} has no entries array")
     holders = [
-        e["jd_id"]
+        e.get("jd_id")
         for e in entries
         if isinstance(e, dict)
         and e.get("role") == "intake"

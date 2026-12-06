@@ -353,7 +353,7 @@ slack_api = ""
 linear_api = ""
 kiro_cli = ""
 
-# Two-way sync between Tasks/ and a Trello board.
+# Two-way sync between the tasks folder and a Trello board.
 # Lists Today / This Week / Later /
 # Backlog / Done are created if missing and map to the Kanban column tags.
 # Cards you create on the board become task files.

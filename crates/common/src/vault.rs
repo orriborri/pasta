@@ -487,7 +487,7 @@ pub struct Task {
     pub due: Option<String>,
     /// Path to the task file, relative to the vault root. Used to write
     /// mutations back to the file the task was actually loaded from,
-    /// including tasks routed into `Tasks/<Initiative>/` subfolders.
+    /// including tasks routed into `<tasks folder>/<Initiative>/` subfolders.
     pub path: std::path::PathBuf,
     pub id: String,
     pub blocked_by: Vec<String>,

@@ -2,8 +2,7 @@
 set -e
 cd "$(dirname "$0")"
 
-# Build if needed. The daemon shells out to `kb` for inbox processing, so a
-# missing kb-cli silently disables that path.
+# Build the backend and the `kb` CLI if either is missing or stale.
 if [ ! -f target/release/pasta-backend ] || [ ! -f target/release/kb ] || \
    [ "$(find crates -name '*.rs' -newer target/release/pasta-backend 2>/dev/null | head -1)" ]; then
     cargo build --release -p pasta-backend -p kb-cli
