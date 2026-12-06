@@ -282,9 +282,46 @@ fn assistant_capture_restart_import_retrieve_and_search_preserves_versions() {
     let text = kb_storage::TextIndex::open(&temp.config).unwrap();
     text.upsert(&records).unwrap();
     assert!(!text.search("electrician", 5).unwrap().is_empty());
-    let page = kb_query::get_changes(&temp.kb, None, Some("vault"), 10).unwrap();
+    assert_eq!(evidence[0].source, "assistant");
+    let page = kb_query::get_changes(&temp.kb, None, Some("assistant"), 10).unwrap();
     assert_eq!(page.records.len(), 2);
     assert!(page.records.iter().all(|r| !r.ingested_at.is_empty()));
+    let vault_page = kb_query::get_changes(&temp.kb, None, Some("vault"), 10).unwrap();
+    assert!(vault_page.records.is_empty());
+}
+
+/// A capture stored before `Source::Assistant` (Vault source, same ID) reads
+/// back as an assistant capture, and a rescan of the same capture adds no version.
+#[test]
+fn legacy_vault_capture_is_read_as_assistant_and_rescan_does_not_duplicate() {
+    let temp = TempConfig::new();
+    let path = temp.dir.join("assistant.sqlite");
+    let store = pasta_assistant::Store::open(&path).unwrap();
+    let id = store
+        .capture("telegram", "owner/chat/message", "Call the electrician")
+        .unwrap();
+    drop(store);
+    let fetched = kb_fetchers::assistant::AssistantFetcher::new(Some(path))
+        .read_records()
+        .unwrap();
+    // The release before this one stored the capture as `Vault`; the tag on
+    // disk is the same string, so writing it with `Vault` reproduces that file.
+    let mut legacy = fetched.clone();
+    for record in &mut legacy {
+        record.source = Source::Vault;
+    }
+    let parquet = temp.kb.store();
+    parquet.write(&legacy).unwrap();
+
+    assert_eq!(parquet.write_changed(&fetched).unwrap(), 0);
+    let record_id = format!("vault-assistant-{id}");
+    let evidence = kb_query::get_evidence(&temp.kb, &[&record_id]).unwrap();
+    assert_eq!(evidence.len(), 1);
+    assert_eq!(evidence[0].source, "assistant");
+    let assistant = kb_query::get_changes(&temp.kb, None, Some("assistant"), 10).unwrap();
+    assert_eq!(assistant.records.len(), 1);
+    let vault = kb_query::get_changes(&temp.kb, None, Some("vault"), 10).unwrap();
+    assert!(vault.records.is_empty());
 }
 
 #[cfg(unix)]

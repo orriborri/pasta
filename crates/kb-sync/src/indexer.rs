@@ -383,6 +383,58 @@ mod tests {
         assert_eq!(embedder.embedded_texts(), 3);
     }
 
+    /// A capture indexed while captures were `Source::Vault` has a saved hash
+    /// that no longer matches once it reads back as `Assistant`. The next sync
+    /// re-indexes it once, replacing its `vault` source in the indexes, and the
+    /// sync after that embeds nothing.
+    #[tokio::test]
+    async fn legacy_vault_capture_is_re_indexed_once_as_assistant() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = KbConfig {
+            data_dir: dir.path().to_path_buf(),
+        };
+        let embedder = Arc::new(Embedder::fake(DIMS));
+        let stores = Stores::open(&config, &embedder).unwrap();
+        let indexer = stores.indexer(&embedder);
+        let mut legacy = record("vault-assistant-7", "call the electrician");
+        legacy.source = Source::Vault;
+        legacy.url = "assistant:evidence:7".to_string();
+        indexer
+            .sync(std::slice::from_ref(&legacy), &[])
+            .await
+            .unwrap();
+        let capture = Record {
+            source: Source::Assistant,
+            ..legacy
+        };
+
+        assert_eq!(
+            indexer
+                .sync(std::slice::from_ref(&capture), &[])
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            indexer
+                .sync(std::slice::from_ref(&capture), &[])
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(embedder.embedded_texts(), 2);
+        let text_hits = stores.text.search("electrician", 5).unwrap();
+        assert_eq!(text_hits.len(), 1);
+        assert_eq!(text_hits[0].source, "assistant");
+        let vector_hits = stores
+            .vector
+            .search("call the electrician", 10)
+            .await
+            .unwrap();
+        assert_eq!(vector_hits.len(), 1);
+        assert_eq!(vector_hits[0].source, "assistant");
+    }
+
     /// What a full rebuild should answer the same way as an incremental sync.
     async fn assert_same_indexes(a: &Stores, b: &Stores, evidence: &[&str]) {
         for query in ["budget", "kayak", "beta", "gamma"] {

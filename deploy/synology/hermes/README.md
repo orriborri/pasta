@@ -39,7 +39,7 @@ indexing work. On sync failure, retained versions remain available for retry.
 An operator can also schedule `kb sync --source assistant` with the existing
 scheduler. The model does not need shell or Docker access for either MCP server.
 
-Search uses Pasta's normal `vault` source filter; captured records carry
+Search captures with Pasta's `assistant` source filter; captured records carry
 `origin:telegram` and `original-capture` tags. Resolve `vault-assistant-<id>`
 through Pasta evidence, or `assistant:evidence:<id>` through the attention server.
 

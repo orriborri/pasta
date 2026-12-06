@@ -14,25 +14,50 @@ pub enum Source {
     Calendar,
     /// Original files under approved JD ID folders on the NAS.
     Files,
-    /// Vault notes, and also assistant captures (URL `assistant:evidence:<id>`),
-    /// which are not files. Check the URL before treating a `Vault` record as a file.
+    /// Vault notes.
     Vault,
+    /// Captures made through the assistant. They are not files.
+    Assistant,
+}
+
+/// The one string mapping for [`Source`]: the tag used in Parquet, in query
+/// results, in source filters and in the MCP output.
+const SOURCE_TAGS: [(Source, &str); 10] = [
+    (Source::Slack, "slack"),
+    (Source::Gmail, "gmail"),
+    (Source::Linear, "linear"),
+    (Source::GitLab, "gitlab"),
+    (Source::Git, "git"),
+    (Source::Gdocs, "gdocs"),
+    (Source::Calendar, "calendar"),
+    (Source::Files, "files"),
+    (Source::Vault, "vault"),
+    (Source::Assistant, "assistant"),
+];
+
+impl Source {
+    /// The stable tag for this source, such as `"gitlab"`.
+    #[must_use]
+    pub fn as_tag(self) -> &'static str {
+        SOURCE_TAGS
+            .iter()
+            .find(|(source, _)| *source == self)
+            .map_or("vault", |(_, tag)| tag)
+    }
+
+    /// The source with this tag, or `None` when the tag is unknown.
+    #[must_use]
+    pub fn from_tag(tag: &str) -> Option<Self> {
+        SOURCE_TAGS
+            .iter()
+            .find(|(_, known)| *known == tag)
+            .map(|(source, _)| *source)
+    }
 }
 
 impl std::fmt::Display for Source {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let s = match self {
-            Self::Slack => "slack",
-            Self::Gmail => "gmail",
-            Self::Linear => "linear",
-            Self::GitLab => "gitlab",
-            Self::Git => "git",
-            Self::Gdocs => "gdocs",
-            Self::Calendar => "calendar",
-            Self::Files => "files",
-            Self::Vault => "vault",
-        };
-        f.write_str(s)
+        f.write_str(self.as_tag())
     }
 }
 
@@ -140,5 +165,30 @@ impl Record {
         let mut h = Sha256::new();
         h.update(serde_json::to_vec(self).expect("Record serialization cannot fail"));
         format!("{:x}", h.finalize())
+    }
+}
+
+#[cfg(test)]
+mod source_tests {
+    use super::Source;
+
+    #[test]
+    fn source_tags_round_trip_through_display_and_from_tag() {
+        for source in [
+            Source::Slack,
+            Source::Gmail,
+            Source::Linear,
+            Source::GitLab,
+            Source::Git,
+            Source::Gdocs,
+            Source::Calendar,
+            Source::Files,
+            Source::Vault,
+            Source::Assistant,
+        ] {
+            assert_eq!(Source::from_tag(&source.to_string()), Some(source));
+        }
+        assert_eq!(Source::Assistant.to_string(), "assistant");
+        assert_eq!(Source::from_tag("nope"), None);
     }
 }

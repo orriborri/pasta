@@ -65,8 +65,10 @@ fn read_database(path: &Path) -> Result<Vec<Record>> {
             Sha256::digest(serde_json::to_vec(&(&origin, &native))?)
         );
         Ok(Record {
-            id: Record::make_id(Source::Vault, &format!("assistant-{id}")),
-            source: Source::Vault,
+            // The ID keeps its `vault-assistant-` form: tasks cite it as
+            // `pasta_record_id`, and the indexes already hold it.
+            id: format!("vault-assistant-{id}"),
+            source: Source::Assistant,
             kind: Kind::Message,
             title: content
                 .lines()
