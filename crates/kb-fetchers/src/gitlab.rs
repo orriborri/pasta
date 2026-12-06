@@ -18,16 +18,11 @@ pub struct GitLabFetcher {
     binary: String,
 }
 
-impl Default for GitLabFetcher {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl GitLabFetcher {
+    /// A fetcher that runs `glab_binary`, or `glab` on the `PATH` when it is empty.
     #[must_use]
-    pub fn new() -> Self {
-        let configured = pasta_common::config::get().binaries.glab.trim();
+    pub fn new(glab_binary: &str) -> Self {
+        let configured = glab_binary.trim();
         let binary = if configured.is_empty() {
             DEFAULT_GLAB.to_string()
         } else {

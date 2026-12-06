@@ -146,9 +146,6 @@ pub async fn index(records: Vec<Record>, embedder: Arc<Embedder>) -> Result<usiz
 /// # Errors
 /// Returns errors if the configured store or any index cannot be read/written.
 pub async fn sync_assistant_captures(embedder: Arc<Embedder>) -> Result<usize> {
-    if std::env::var_os("PASTA_ASSISTANT_DATABASE").is_none() {
-        anyhow::bail!("PASTA_ASSISTANT_DATABASE is required");
-    }
     run(&["assistant"], embedder).await
 }
 

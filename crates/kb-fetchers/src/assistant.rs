@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-/// Reads the assistant's evidence store. With no store configured it returns nothing.
+/// Reads the assistant's evidence store, set by `PASTA_ASSISTANT_DATABASE`.
 pub struct AssistantFetcher {
     database: Option<PathBuf>,
 }
@@ -24,11 +24,14 @@ impl AssistantFetcher {
     /// Read every retained version from the configured store.
     ///
     /// # Errors
-    /// Returns errors for unreadable stores, incompatible schema, or malformed timestamps.
+    /// Returns an error when no store is configured, so a sync that includes
+    /// the assistant source says it was skipped; and errors for unreadable
+    /// stores, incompatible schema, or malformed timestamps.
     pub fn read_records(&self) -> Result<Vec<Record>> {
-        self.database
-            .as_deref()
-            .map_or_else(|| Ok(vec![]), read_database)
+        let Some(database) = self.database.as_deref() else {
+            anyhow::bail!("PASTA_ASSISTANT_DATABASE is required");
+        };
+        read_database(database)
     }
 }
 

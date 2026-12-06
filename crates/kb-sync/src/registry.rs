@@ -109,7 +109,7 @@ impl SourceRegistry {
                 .with_feed(crate::format_linear_feed)
                 .default_sync()
                 .scheduled(),
-            SourceEntry::new("gitlab", GitLabFetcher::new())
+            SourceEntry::new("gitlab", GitLabFetcher::new(&config.binaries.glab))
                 .with_feed(crate::format_gitlab_feed)
                 .default_sync()
                 .scheduled(),

@@ -70,3 +70,10 @@ fn restart_preserves_original_versions_and_collision_free_logical_identity() {
     );
     std::fs::remove_file(path).unwrap();
 }
+
+/// `kb sync -s assistant` with no store configured must fail, not report "no new records".
+#[test]
+fn unconfigured_store_is_an_error_naming_the_setting() {
+    let error = AssistantFetcher::new(None).read_records().unwrap_err();
+    assert!(error.to_string().contains("PASTA_ASSISTANT_DATABASE"));
+}
