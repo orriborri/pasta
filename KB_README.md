@@ -122,10 +122,12 @@ heuristic truncation. Index completion hashes are written only after text,
 vector, and graph writes succeed. Every sync revisits unfinished durable records,
 even if the source returns no new data. The scheduled daemon also syncs the vault.
 
-`read_all` exposes snapshot history, `read_latest` resolves the most recent
-snapshot of each ID, and `read_current` additionally retires legacy vault IDs
-when their files are captured under relative-path IDs. Existing legacy IDs remain
-resolvable as historical evidence; active search indexes remove superseded IDs.
+The record store answers domain questions: `current` returns the current records
+(optionally since a time or for one source), where legacy vault IDs are retired
+when their files are captured under relative-path IDs; `evidence` resolves the
+most recent snapshot of each ID, so existing legacy IDs remain resolvable as
+historical evidence; `snapshot` reads the corpus once for several questions.
+Active search indexes remove superseded IDs.
 Metadata changes invalidate completion hashes. Graph edges are replaced per
 updated evidence record, so removed mentions do not remain current relations.
 

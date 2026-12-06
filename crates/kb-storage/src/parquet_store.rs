@@ -8,13 +8,35 @@ use parquet::arrow::ArrowWriter;
 use parquet::file::properties::WriterProperties;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 static BATCH_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 pub struct ParquetStore {
     raw_dir: PathBuf,
+    corpus_reads: AtomicUsize,
+}
+
+/// Every stored version of every record, read from Parquet once. Questions
+/// about the corpus are answered from this snapshot, so one request that asks
+/// several of them reads the files once.
+pub struct Corpus {
+    versions: Vec<(Record, DateTime<Utc>)>,
+}
+
+/// A record in the change feed, with the time Pasta stored this version.
+#[derive(Debug, Clone)]
+pub struct Change {
+    pub record: Record,
+    pub ingested_at: DateTime<Utc>,
+}
+
+/// One page of changes, and whether more follow it.
+#[derive(Debug, Clone)]
+pub struct ChangeSlice {
+    pub changes: Vec<Change>,
+    pub has_more: bool,
 }
 
 impl ParquetStore {
@@ -22,7 +44,14 @@ impl ParquetStore {
     pub fn new(config: &KbConfig) -> Self {
         Self {
             raw_dir: config.raw_dir(),
+            corpus_reads: AtomicUsize::new(0),
         }
+    }
+
+    /// How many times this handle has read the corpus from Parquet.
+    #[must_use]
+    pub fn corpus_reads(&self) -> usize {
+        self.corpus_reads.load(Ordering::Relaxed)
     }
 
     /// Write records to Parquet, partitioned by source/month.
@@ -38,7 +67,7 @@ impl ParquetStore {
     }
 
     /// Write records as one batch ingested at `at`. The batch filename encodes `at`,
-    /// which [`Self::read_all_ingested`] reports as each record's ingestion time.
+    /// which the change feed ([`Corpus::changes_after`]) reports as each record's ingestion time.
     ///
     /// # Errors
     /// Returns error if directories cannot be created or Parquet files cannot be written.
@@ -94,7 +123,7 @@ impl ParquetStore {
     fn records_to_batch(records: &[&Record], schema: &Schema) -> Result<RecordBatch> {
         let ids: Vec<&str> = records.iter().map(|r| r.id.as_str()).collect();
         let sources: Vec<&str> = records.iter().map(|r| source_str(r)).collect();
-        let kinds: Vec<&str> = records.iter().map(|r| kind_str(r)).collect();
+        let kinds: Vec<&str> = records.iter().map(|r| r.kind.as_tag()).collect();
         let titles: Vec<&str> = records.iter().map(|r| r.title.as_str()).collect();
         let contents: Vec<&str> = records.iter().map(|r| r.content.as_str()).collect();
         let authors: Vec<&str> = records.iter().map(|r| r.author.as_str()).collect();
@@ -160,25 +189,42 @@ impl ParquetStore {
         ])
     }
 
-    /// Read all records from all Parquet files (for reindex).
+    /// Read the whole corpus once. Every question below is answered from the
+    /// snapshot, so a caller that needs several answers reads the files once.
     ///
     /// # Errors
     /// Returns error if a Parquet file cannot be opened or parsed.
-    pub fn read_all(&self) -> Result<Vec<Record>> {
-        Ok(self
-            .read_all_ingested()?
-            .into_iter()
-            .map(|(r, _)| r)
-            .collect())
+    pub fn snapshot(&self) -> Result<Corpus> {
+        self.corpus_reads.fetch_add(1, Ordering::Relaxed);
+        Ok(Corpus {
+            versions: self.read_versions()?,
+        })
     }
 
-    /// Read every stored record version together with the time Pasta wrote it.
-    /// Unlike `updated_at`, which comes from the source and can be old or in the
-    /// future, ingestion time only moves forward, so change consumers can page by it.
+    /// Current records, optionally created at or after `since` and from one
+    /// source (by its tag, such as `"slack"`). See [`Corpus::current`].
     ///
     /// # Errors
     /// Returns error if a Parquet file cannot be opened or parsed.
-    pub fn read_all_ingested(&self) -> Result<Vec<(Record, DateTime<Utc>)>> {
+    pub fn current(
+        &self,
+        since: Option<DateTime<Utc>>,
+        source: Option<&str>,
+    ) -> Result<Vec<Record>> {
+        Ok(self.snapshot()?.current(since, source))
+    }
+
+    /// The latest stored version of each record among `ids`. Legacy IDs stay
+    /// resolvable here even after they are no longer current.
+    ///
+    /// # Errors
+    /// Returns error if a Parquet file cannot be opened or parsed.
+    pub fn evidence(&self, ids: &[&str]) -> Result<Vec<Record>> {
+        Ok(self.snapshot()?.evidence(ids))
+    }
+
+    /// Every stored version with its ingestion time, oldest first.
+    fn read_versions(&self) -> Result<Vec<(Record, DateTime<Utc>)>> {
         let mut records = Vec::new();
         let mut files = walkdir(&self.raw_dir)?;
         files.sort_by(|a, b| observed_at(a).cmp(&observed_at(b)).then_with(|| a.cmp(b)));
@@ -197,40 +243,14 @@ impl ParquetStore {
         Ok(records)
     }
 
-    /// Current state is the last durably observed snapshot of each record ID.
-    /// `read_all` remains the explicit history API.
-    ///
-    /// # Errors
-    /// Returns an error if committed evidence cannot be read.
-    pub fn read_latest(&self) -> Result<Vec<Record>> {
-        let mut latest = std::collections::BTreeMap::new();
-        for record in self.read_all()? {
-            latest.insert(record.id.clone(), record);
-        }
-        Ok(latest.into_values().collect())
-    }
-
-    /// Current records, retiring legacy vault basename IDs when the same file
-    /// has been observed under its collision-free relative-path ID. Historical
-    /// IDs remain resolvable through `get_by_ids` and `read_all`.
-    ///
-    /// # Errors
-    /// Returns an error if evidence cannot be read.
-    pub fn read_current(&self) -> Result<Vec<Record>> {
-        let mut current = std::collections::BTreeMap::new();
-        for record in self.read_all()? {
-            current.insert(current_key(&record), record);
-        }
-        Ok(current.into_values().collect())
-    }
-
     /// Persist only new snapshots, retaining unchanged observations and history.
     ///
     /// # Errors
     /// Returns an error if reading or durable writing fails.
     pub fn write_changed(&self, records: &[Record]) -> Result<usize> {
         let mut latest: std::collections::HashMap<_, _> = self
-            .read_latest()?
+            .snapshot()?
+            .latest_by_id()
             .into_iter()
             .map(|r| (r.id.clone(), r.content_hash()))
             .collect();
@@ -249,29 +269,115 @@ impl ParquetStore {
         self.write(&changed)?;
         Ok(changed.len())
     }
+}
 
-    /// Read all records whose id is in the given set. Scans Parquet and filters.
-    /// Parquet is the source of truth for record bodies; this reuses the same
-    /// read machinery as `read_all` with an id filter.
-    ///
-    /// # Errors
-    /// Returns error if a Parquet file cannot be opened or parsed.
-    pub fn get_by_ids(&self, ids: &[&str]) -> Result<Vec<Record>> {
-        if ids.is_empty() {
-            return Ok(vec![]);
+impl Corpus {
+    /// Current records: one per record, with legacy vault basename IDs retired
+    /// when the same file has been observed under its collision-free ID. Sorted
+    /// by current key. `since` compares creation time; `source` is a source tag.
+    #[must_use]
+    pub fn current(&self, since: Option<DateTime<Utc>>, source: Option<&str>) -> Vec<Record> {
+        let mut current = std::collections::BTreeMap::new();
+        for (record, _) in &self.versions {
+            current.insert(current_key(record), record);
         }
+        current
+            .into_values()
+            .filter(|r| since.is_none_or(|t| r.created_at >= t))
+            .filter(|r| source.is_none_or(|s| r.source.to_string() == s))
+            .cloned()
+            .collect()
+    }
+
+    /// The latest version of each record among `ids`.
+    #[must_use]
+    pub fn evidence(&self, ids: &[&str]) -> Vec<Record> {
         let want: std::collections::HashSet<&str> = ids.iter().copied().collect();
-        Ok(self
-            .read_latest()?
+        self.latest_by_id()
             .into_iter()
             .filter(|r| want.contains(r.id.as_str()))
-            .collect())
+            .collect()
+    }
+
+    /// Whether a current record belongs to the entity with this native ID: the
+    /// record ID is it, ends with it, or its thread ID is it.
+    #[must_use]
+    pub fn has_record_for(&self, entity_id: &str) -> bool {
+        let suffix = format!("-{entity_id}");
+        self.current(None, None)
+            .iter()
+            .any(|r| r.id == entity_id || r.id.ends_with(&suffix) || r.thread_id == entity_id)
+    }
+
+    /// Latest versions whose IDs are not among `active`: records that were
+    /// current before and must now leave every index.
+    #[must_use]
+    pub fn retired(&self, active: &std::collections::HashSet<String>) -> Vec<Record> {
+        self.latest_by_id()
+            .into_iter()
+            .filter(|r| !active.contains(&r.id))
+            .collect()
+    }
+
+    /// Changes after an opaque position, ordered by ingestion time then ID.
+    /// Each record appears once, at its newest version: the one with the latest
+    /// ingestion time, then the latest source timestamp. `after` is the
+    /// `(ingested_at, record_id)` of the last change already seen.
+    #[must_use]
+    pub fn changes_after(
+        &self,
+        after: Option<(DateTime<Utc>, &str)>,
+        source: Option<&str>,
+        limit: usize,
+    ) -> ChangeSlice {
+        use std::collections::HashMap;
+
+        let mut newest: HashMap<String, (Record, DateTime<Utc>)> = HashMap::new();
+        for (record, ingested) in &self.versions {
+            let key = current_key(record);
+            let replace = newest.get(&key).is_none_or(|(current, current_ingested)| {
+                (*ingested, record.updated_at) > (*current_ingested, current.updated_at)
+            });
+            if replace {
+                newest.insert(key, (record.clone(), *ingested));
+            }
+        }
+
+        let mut changes: Vec<Change> = newest
+            .into_values()
+            .filter(|(record, _)| source.is_none_or(|s| record.source.to_string() == s))
+            .filter(|(record, ingested)| {
+                after.is_none_or(|(at, id)| {
+                    *ingested > at || (*ingested == at && record.id.as_str() > id)
+                })
+            })
+            .map(|(record, ingested_at)| Change {
+                record,
+                ingested_at,
+            })
+            .collect();
+        changes.sort_by(|a, b| {
+            a.ingested_at
+                .cmp(&b.ingested_at)
+                .then_with(|| a.record.id.cmp(&b.record.id))
+        });
+        let has_more = changes.len() > limit;
+        changes.truncate(limit);
+        ChangeSlice { changes, has_more }
+    }
+
+    /// The latest stored version of every record ID, sorted by ID.
+    fn latest_by_id(&self) -> Vec<Record> {
+        let mut latest = std::collections::BTreeMap::new();
+        for (record, _) in &self.versions {
+            latest.insert(record.id.clone(), record);
+        }
+        latest.into_values().cloned().collect()
     }
 }
 
 /// Stable current-state identity, including aliases from legacy vault IDs.
-#[must_use]
-pub fn current_key(record: &Record) -> String {
+fn current_key(record: &Record) -> String {
     if record.source == Source::Vault && !record.url.is_empty() {
         format!("vault-file:{}", record.url)
     } else {
@@ -312,17 +418,6 @@ const fn source_str(r: &Record) -> &'static str {
         kb_core::Source::Gdocs => "gdocs",
         kb_core::Source::Calendar => "calendar",
         kb_core::Source::Vault => "vault",
-    }
-}
-
-const fn kind_str(r: &Record) -> &'static str {
-    match r.kind {
-        kb_core::Kind::Message => "message",
-        kb_core::Kind::Thread => "thread",
-        kb_core::Kind::Issue => "issue",
-        kb_core::Kind::Commit => "commit",
-        kb_core::Kind::Doc => "doc",
-        kb_core::Kind::Event => "event",
     }
 }
 
@@ -430,14 +525,7 @@ fn parse_source(s: &str) -> Source {
 }
 
 fn parse_kind(s: &str) -> Kind {
-    match s {
-        "thread" => Kind::Thread,
-        "issue" => Kind::Issue,
-        "commit" => Kind::Commit,
-        "doc" => Kind::Doc,
-        "event" => Kind::Event,
-        _ => Kind::Message,
-    }
+    Kind::from_tag(s).unwrap_or(Kind::Message)
 }
 
 fn parse_dt(s: &str) -> DateTime<Utc> {
@@ -447,6 +535,44 @@ fn parse_dt(s: &str) -> DateTime<Utc> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_written_version_stays_in_history_while_current_shows_the_newest() {
+        let dir = std::env::temp_dir().join(format!(
+            "parquet-history-{}-{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let store = ParquetStore::new(&KbConfig {
+            data_dir: dir.clone(),
+        });
+        let mut record = Record {
+            id: "vault-history".to_string(),
+            source: Source::Vault,
+            kind: Kind::Doc,
+            title: String::new(),
+            content: "first".to_string(),
+            author: String::new(),
+            participants: vec![],
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            url: String::new(),
+            thread_id: String::new(),
+            entities: vec![],
+            tags: vec![],
+        };
+        store.write(std::slice::from_ref(&record)).unwrap();
+        record.content = "second".to_string();
+        store.write(std::slice::from_ref(&record)).unwrap();
+
+        let history = store.snapshot().unwrap().versions.len();
+        let newest = store.evidence(&["vault-history"]).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(history, 2);
+        assert_eq!(newest.len(), 1);
+        assert_eq!(newest[0].content, "second");
+    }
 
     #[test]
     fn ingested_at_parses_current_and_legacy_batch_names() {

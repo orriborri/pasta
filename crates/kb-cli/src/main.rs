@@ -2,6 +2,7 @@ use anyhow::Result;
 use axum::{extract::Query, http::StatusCode, routing::get, Json, Router};
 use clap::{Parser, Subcommand};
 use kb_core::{KbConfig, Record};
+use kb_query::Kb;
 use kb_storage::{Embedder, ParquetStore};
 use kb_sync::indexer::RebuildScope;
 use serde::Deserialize;
@@ -198,13 +199,7 @@ async fn cmd_search(config: &KbConfig, query: &str, limit: usize) -> Result<()> 
 fn cmd_recent(config: &KbConfig, days: i64, source: Option<&str>) -> Result<()> {
     use chrono::{Duration, Utc};
     let cutoff = Utc::now() - Duration::days(days);
-    let parquet = ParquetStore::new(config);
-    let mut records: Vec<Record> = parquet
-        .read_current()?
-        .into_iter()
-        .filter(|r| r.created_at >= cutoff)
-        .filter(|r| source.is_none_or(|s| r.source.to_string() == s))
-        .collect();
+    let mut records: Vec<Record> = ParquetStore::new(config).current(Some(cutoff), source)?;
     records.sort_by_key(|r| std::cmp::Reverse(r.created_at));
     println!("{}", serde_json::to_string(&records)?);
     Ok(())
@@ -217,7 +212,7 @@ fn cmd_changes(
     limit: usize,
     json: bool,
 ) -> Result<()> {
-    let page = kb_query::get_changes(config, cursor, source, limit)?;
+    let page = kb_query::get_changes(&Kb::open(config)?, cursor, source, limit)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&page)?);
     } else if page.records.is_empty() {
@@ -313,7 +308,7 @@ fn search_body(
 
 fn cmd_entity(config: &KbConfig, entity: &str, json: bool) -> Result<()> {
     let entity = kb_query::parse_entity_ref(entity)?;
-    let view = kb_query::get_entity(config, &entity)?;
+    let view = kb_query::get_entity(&Kb::open(config)?, &entity)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&view)?);
     } else {
@@ -334,7 +329,7 @@ fn cmd_related(
 ) -> Result<()> {
     let entity = kb_query::parse_entity_ref(entity)?;
     let kind_filter = kind.map(kb_query::parse_relation_kind).transpose()?;
-    let view = kb_query::get_related(config, &entity, kind_filter, limit)?;
+    let view = kb_query::get_related(&Kb::open(config)?, &entity, kind_filter, limit)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&view)?);
     } else {
@@ -355,7 +350,7 @@ fn cmd_related(
 
 fn cmd_evidence(config: &KbConfig, record_ids: &[String], json: bool) -> Result<()> {
     let ids: Vec<&str> = record_ids.iter().map(String::as_str).collect();
-    let views = kb_query::get_evidence(config, &ids)?;
+    let views = kb_query::get_evidence(&Kb::open(config)?, &ids)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&views)?);
     } else if views.is_empty() {
@@ -375,7 +370,7 @@ fn cmd_evidence(config: &KbConfig, record_ids: &[String], json: bool) -> Result<
 
 fn cmd_context(config: &KbConfig, entity: &str, limit: usize, json: bool) -> Result<()> {
     let entity = kb_query::parse_entity_ref(entity)?;
-    let ctx = kb_query::get_context(config, &entity, limit)?;
+    let ctx = kb_query::get_context(&Kb::open(config)?, &entity, limit)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&ctx)?);
     } else {
@@ -401,7 +396,7 @@ fn cmd_context(config: &KbConfig, entity: &str, limit: usize, json: bool) -> Res
 
 fn cmd_timeline(config: &KbConfig, entity: &str, limit: usize, json: bool) -> Result<()> {
     let entity = kb_query::parse_entity_ref(entity)?;
-    let entries = kb_query::get_timeline(config, &entity, limit)?;
+    let entries = kb_query::get_timeline(&Kb::open(config)?, &entity, limit)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&entries)?);
     } else if entries.is_empty() {

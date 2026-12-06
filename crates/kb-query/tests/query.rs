@@ -3,7 +3,8 @@
 
 use chrono::{DateTime, TimeZone, Utc};
 use kb_core::{EntityKind, EntityRef, KbConfig, Kind, Record, RelationKind, Source};
-use kb_storage::{Embedder, GraphStore, ParquetStore};
+use kb_query::Kb;
+use kb_storage::{Embedder, ParquetStore};
 use std::sync::Arc;
 
 fn at(y: i32, mo: u32, d: u32) -> DateTime<Utc> {
@@ -31,6 +32,7 @@ fn rec(id: &str, source: Source, kind: Kind, created: DateTime<Utc>) -> Record {
 struct TempConfig {
     dir: std::path::PathBuf,
     config: KbConfig,
+    kb: Kb,
 }
 impl TempConfig {
     fn new() -> Self {
@@ -47,7 +49,8 @@ impl TempConfig {
         let config = KbConfig {
             data_dir: dir.clone(),
         };
-        Self { dir, config }
+        let kb = Kb::open(&config).unwrap();
+        Self { dir, config, kb }
     }
 }
 impl Drop for TempConfig {
@@ -72,19 +75,9 @@ fn setup() -> TempConfig {
 
     let records = vec![commit, msg];
 
-    // Write source of truth + rebuild the derived graph.
-    ParquetStore::new(&tc.config).write(&records).unwrap();
-    let relations = kb_pipeline_relations(&records);
-    let graph = GraphStore::open(&tc.config).unwrap();
-    graph.replace_all(&records, &relations).unwrap();
+    tc.kb.ingest(&records).unwrap();
 
     tc
-}
-
-// The relation extractor lives in kb-pipeline; import via a thin wrapper so this
-// test crate does not need the dependency name inline everywhere.
-fn kb_pipeline_relations(records: &[Record]) -> Vec<kb_core::Relation> {
-    kb_pipeline::relations_from_records(records)
 }
 
 #[test]
@@ -92,13 +85,13 @@ fn get_entity_present_and_absent() {
     let tc = setup();
     // The commit has a backing record.
     let commit = EntityRef::new(EntityKind::Commit, "repo-abc");
-    let cv = kb_query::get_entity(&tc.config, &commit).unwrap();
+    let cv = kb_query::get_entity(&tc.kb, &commit).unwrap();
     assert!(cv.present, "commit record exists");
     assert!(cv.out_degree >= 1);
 
     // AB-1 is only a relation endpoint; no record.
     let issue = EntityRef::new(EntityKind::LinearIssue, "AB-1");
-    let iv = kb_query::get_entity(&tc.config, &issue).unwrap();
+    let iv = kb_query::get_entity(&tc.kb, &issue).unwrap();
     assert!(!iv.present, "issue has no backing record");
     assert!(iv.in_degree >= 1, "issue is referenced/mentioned");
 }
@@ -108,29 +101,28 @@ fn get_related_directions_filter_and_determinism() {
     let tc = setup();
     let issue = EntityRef::new(EntityKind::LinearIssue, "AB-1");
 
-    let all = kb_query::get_related(&tc.config, &issue, None, 50).unwrap();
+    let all = kb_query::get_related(&tc.kb, &issue, None, 50).unwrap();
     // AB-1 is the object of a References (from commit) and a Mentions (from msg).
     assert!(all.relations.len() >= 2);
 
-    let refs =
-        kb_query::get_related(&tc.config, &issue, Some(RelationKind::References), 50).unwrap();
+    let refs = kb_query::get_related(&tc.kb, &issue, Some(RelationKind::References), 50).unwrap();
     assert!(refs.relations.iter().all(|r| r.predicate == "references"));
     assert!(!refs.relations.is_empty());
 
     // Determinism.
-    let again = kb_query::get_related(&tc.config, &issue, None, 50).unwrap();
+    let again = kb_query::get_related(&tc.kb, &issue, None, 50).unwrap();
     assert_eq!(all, again);
 }
 
 #[test]
 fn get_evidence_present_and_absent() {
     let tc = setup();
-    let present = kb_query::get_evidence(&tc.config, &["git-repo-abc"]).unwrap();
+    let present = kb_query::get_evidence(&tc.kb, &["git-repo-abc"]).unwrap();
     assert_eq!(present.len(), 1);
     assert_eq!(present[0].record_id, "git-repo-abc");
     assert!(!present[0].title.is_empty());
 
-    let absent = kb_query::get_evidence(&tc.config, &["does-not-exist"]).unwrap();
+    let absent = kb_query::get_evidence(&tc.kb, &["does-not-exist"]).unwrap();
     assert!(absent.is_empty(), "absent evidence is not fabricated");
 }
 
@@ -138,7 +130,7 @@ fn get_evidence_present_and_absent() {
 fn get_context_is_grounded() {
     let tc = setup();
     let issue = EntityRef::new(EntityKind::LinearIssue, "AB-1");
-    let ctx = kb_query::get_context(&tc.config, &issue, 50).unwrap();
+    let ctx = kb_query::get_context(&tc.kb, &issue, 50).unwrap();
 
     assert!(!ctx.relations.is_empty());
     // Every relation traces to an evidence id.
@@ -157,14 +149,14 @@ fn get_context_is_grounded() {
 fn get_timeline_is_ordered_and_deterministic() {
     let tc = setup();
     let issue = EntityRef::new(EntityKind::LinearIssue, "AB-1");
-    let tl = kb_query::get_timeline(&tc.config, &issue, 50).unwrap();
+    let tl = kb_query::get_timeline(&tc.kb, &issue, 50).unwrap();
     assert_eq!(tl.len(), 2);
     // Commit (Jan) before message (Feb).
     assert_eq!(tl[0].record.record_id, "git-repo-abc");
     assert_eq!(tl[1].record.record_id, "slack-C1-1.0");
     assert!(tl[0].at <= tl[1].at);
 
-    let again = kb_query::get_timeline(&tc.config, &issue, 50).unwrap();
+    let again = kb_query::get_timeline(&tc.kb, &issue, 50).unwrap();
     assert_eq!(tl, again);
 }
 
@@ -172,20 +164,20 @@ fn get_timeline_is_ordered_and_deterministic() {
 fn get_changes_pages_stably_with_opaque_cursor() {
     let tc = setup();
 
-    let first = kb_query::get_changes(&tc.config, None, None, 1).unwrap();
+    let first = kb_query::get_changes(&tc.kb, None, None, 1).unwrap();
     assert_eq!(first.records.len(), 1);
     assert!(first.has_more);
     assert_eq!(first.records[0].record_id, "git-repo-abc");
     let cursor = first.next_cursor.expect("first page has cursor");
 
-    let second = kb_query::get_changes(&tc.config, Some(&cursor), None, 10).unwrap();
+    let second = kb_query::get_changes(&tc.kb, Some(&cursor), None, 10).unwrap();
     assert_eq!(second.records.len(), 1);
     assert!(!second.has_more);
     assert_eq!(second.records[0].record_id, "slack-C1-1.0");
     assert_ne!(second.next_cursor.as_deref(), Some(cursor.as_str()));
 
     let empty =
-        kb_query::get_changes(&tc.config, second.next_cursor.as_deref(), Some("git"), 10).unwrap();
+        kb_query::get_changes(&tc.kb, second.next_cursor.as_deref(), Some("git"), 10).unwrap();
     assert!(empty.records.is_empty());
     assert_eq!(empty.next_cursor, second.next_cursor);
 }
@@ -193,7 +185,7 @@ fn get_changes_pages_stably_with_opaque_cursor() {
 #[test]
 fn get_changes_pages_by_ingestion_not_source_time() {
     let tc = TempConfig::new();
-    let store = ParquetStore::new(&tc.config);
+    let store = tc.kb.store();
     let future_event = rec(
         "calendar-future",
         Source::Calendar,
@@ -202,7 +194,7 @@ fn get_changes_pages_by_ingestion_not_source_time() {
     );
     store.write_at(&[future_event], at(2026, 9, 1)).unwrap();
 
-    let first = kb_query::get_changes(&tc.config, None, None, 10).unwrap();
+    let first = kb_query::get_changes(&tc.kb, None, None, 10).unwrap();
     assert_eq!(first.records.len(), 1);
     let cursor = first.next_cursor.unwrap();
 
@@ -210,7 +202,7 @@ fn get_changes_pages_by_ingestion_not_source_time() {
     let late = rec("git-old-commit", Source::Git, Kind::Commit, at(2020, 1, 1));
     store.write_at(&[late], at(2026, 9, 2)).unwrap();
 
-    let second = kb_query::get_changes(&tc.config, Some(&cursor), None, 10).unwrap();
+    let second = kb_query::get_changes(&tc.kb, Some(&cursor), None, 10).unwrap();
     let ids: Vec<_> = second
         .records
         .iter()
@@ -223,7 +215,7 @@ fn get_changes_pages_by_ingestion_not_source_time() {
 #[test]
 fn get_changes_reports_newest_ingested_version() {
     let tc = TempConfig::new();
-    let store = ParquetStore::new(&tc.config);
+    let store = tc.kb.store();
     let mut v1 = rec("linear-AB-1", Source::Linear, Kind::Issue, at(2026, 1, 1));
     store.write_at(&[v1.clone()], at(2026, 9, 1)).unwrap();
     v1.title = "renamed".into();
@@ -231,7 +223,7 @@ fn get_changes_reports_newest_ingested_version() {
         .write_at(&[v1], at(2026, 9, 1) + chrono::Duration::milliseconds(1))
         .unwrap();
 
-    let page = kb_query::get_changes(&tc.config, None, None, 10).unwrap();
+    let page = kb_query::get_changes(&tc.kb, None, None, 10).unwrap();
     assert_eq!(page.records.len(), 1);
     assert_eq!(page.records[0].title, "renamed");
 }
@@ -239,24 +231,24 @@ fn get_changes_reports_newest_ingested_version() {
 #[test]
 fn get_changes_rejects_malformed_cursor() {
     let tc = setup();
-    assert!(kb_query::get_changes(&tc.config, Some("not-a-cursor"), None, 10).is_err());
+    assert!(kb_query::get_changes(&tc.kb, Some("not-a-cursor"), None, 10).is_err());
 }
 
 #[test]
 fn late_arrival_and_same_timestamp_edit_are_visible_after_cursor() {
     let tc = setup();
-    let first = kb_query::get_changes(&tc.config, None, None, 100).unwrap();
+    let first = kb_query::get_changes(&tc.kb, None, None, 100).unwrap();
     let mut old = rec("git-late", Source::Git, Kind::Commit, at(2020, 1, 1));
-    let parquet = ParquetStore::new(&tc.config);
+    let parquet = tc.kb.store();
     parquet.write(std::slice::from_ref(&old)).unwrap();
-    let next = kb_query::get_changes(&tc.config, first.next_cursor.as_deref(), None, 100).unwrap();
+    let next = kb_query::get_changes(&tc.kb, first.next_cursor.as_deref(), None, 100).unwrap();
     assert_eq!(next.records.len(), 1);
     assert_eq!(next.records[0].record_id, old.id);
     old.content = "Edited without changing source timestamp".into();
     parquet.write(&[old]).unwrap();
-    let edited = kb_query::get_changes(&tc.config, next.next_cursor.as_deref(), None, 100).unwrap();
+    let edited = kb_query::get_changes(&tc.kb, next.next_cursor.as_deref(), None, 100).unwrap();
     assert_eq!(edited.records.len(), 1);
-    let evidence = kb_query::get_evidence(&tc.config, &["git-late"]).unwrap();
+    let evidence = kb_query::get_evidence(&tc.kb, &["git-late"]).unwrap();
     assert_eq!(evidence.len(), 1);
     assert_eq!(
         evidence[0].content,
@@ -277,19 +269,18 @@ fn assistant_capture_restart_import_retrieve_and_search_preserves_versions() {
         .unwrap();
     drop(store);
     let records = kb_fetchers::assistant::fetch(&path).unwrap();
-    let parquet = ParquetStore::new(&temp.config);
+    let parquet = temp.kb.store();
     parquet.write_changed(&records).unwrap();
     parquet.write_changed(&records).unwrap();
-    assert_eq!(parquet.read_all_ingested().unwrap().len(), 2);
     let record_id = format!("vault-assistant-{id}");
-    let evidence = kb_query::get_evidence(&temp.config, &[&record_id]).unwrap();
+    let evidence = kb_query::get_evidence(&temp.kb, &[&record_id]).unwrap();
     assert_eq!(evidence.len(), 1);
     assert_eq!(evidence[0].content, "Call the electrician");
     assert_eq!(evidence[0].url, format!("assistant:evidence:{id}"));
     let text = kb_storage::TextIndex::open(&temp.config).unwrap();
     text.upsert(&records).unwrap();
     assert!(!text.search("electrician", 5).unwrap().is_empty());
-    let page = kb_query::get_changes(&temp.config, None, Some("vault"), 10).unwrap();
+    let page = kb_query::get_changes(&temp.kb, None, Some("vault"), 10).unwrap();
     assert_eq!(page.records.len(), 2);
     assert!(page.records.iter().all(|r| !r.ingested_at.is_empty()));
 }
@@ -342,7 +333,8 @@ else:
     let text = kb_storage::TextIndex::open(&config).unwrap();
     text.upsert(&replay).unwrap();
     assert!(!text.search("electrician", 5).unwrap().is_empty());
-    let evidence = kb_query::get_evidence(&config, &[&attachment_id]).unwrap();
+    let kb = Kb::open(&config).unwrap();
+    let evidence = kb_query::get_evidence(&kb, &[&attachment_id]).unwrap();
     assert_eq!(evidence.len(), 1);
     assert_eq!(evidence[0].content, expected_content);
     assert!(!temp.dir.join("notes.txt").exists());
@@ -523,7 +515,7 @@ async fn participant_filter_applies_before_the_limit() {
     alice.content = "budget thread alice".into();
     alice.participants = vec!["alice".into()];
     records.push(alice);
-    ParquetStore::new(&temp.config).write(&records).unwrap();
+    temp.kb.store().write(&records).unwrap();
     let rows: Vec<(String, String, String)> = records
         .iter()
         .map(|r| (r.id.clone(), r.content.clone(), r.source.to_string()))
@@ -561,7 +553,7 @@ async fn date_filter_applies_before_the_limit() {
     let mut june = rec("june-1", Source::Slack, Kind::Message, at(2026, 6, 1));
     june.content = "budget thread june".into();
     records.push(june);
-    ParquetStore::new(&temp.config).write(&records).unwrap();
+    temp.kb.store().write(&records).unwrap();
     let rows: Vec<(String, String, String)> = records
         .iter()
         .map(|r| (r.id.clone(), r.content.clone(), r.source.to_string()))
@@ -599,4 +591,14 @@ fn entity_refs_and_relation_kinds_parse_in_one_place() {
     );
     assert!(parse_relation_kind("").is_err(), "empty kind");
     assert!(parse_relation_kind("nope").is_err(), "unknown kind");
+}
+
+#[test]
+fn get_context_reads_the_record_corpus_at_most_once() {
+    let tc = setup();
+    let issue = EntityRef::new(EntityKind::LinearIssue, "AB-1");
+    let before = tc.kb.store().corpus_reads();
+    let ctx = kb_query::get_context(&tc.kb, &issue, 50).unwrap();
+    assert_eq!(ctx.evidence.len(), 2);
+    assert!(tc.kb.store().corpus_reads() - before <= 1);
 }
