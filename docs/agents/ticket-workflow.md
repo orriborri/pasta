@@ -7,6 +7,20 @@ How an agent implements one GitHub ticket in this repo.
 1. Read the ticket and its comments: `gh api repos/orriborri/pasta/issues/<n>` and `.../issues/<n>/comments`. The latest **Agent Brief** comment is the contract; the issue body is context.
 2. Read `GLOSSARY.md` and every ADR in `docs/adr/`. Use glossary terms in names, tests and commit messages.
 
+## Crate map
+
+- `pasta-assistant` (`crates/assistant`): capture and attention tools, reviewed Gmail label actions, its own MCP server and SQLite store. Keeps its dependencies small: no `kb-*` or `pasta-common`.
+- `pasta-backend` (`crates/backend`): the daemon. Scheduler, fetch cycle, vault jobs, Trello sync, and socket commands (`Command::*` in `pasta-common`'s IPC). The old TUI crate is gone; "TUI" in older tickets means these socket commands.
+- `pasta-common`: config (`PASTA_CONFIG`), `Vault` (JD layout and roles), `note` (frontmatter), IPC types, `test_util`.
+- `kb-core`: `Record`, `Source`, `SyncState`.
+- `kb-storage`: Parquet record store, Tantivy text index, LanceDB vectors, graph store, `Embedder`.
+- `kb-pipeline`: evidence preparation and relation extraction.
+- `kb-fetchers`: one fetcher per source.
+- `kb-sync`: fetching plus the `Indexer` (incremental sync and full rebuild).
+- `kb-query`: read queries and `search`, the single search entry point.
+- `kb-cli` (`kb` binary, including `kb serve` HTTP) and `kb-mcp` (MCP server): thin front ends.
+- `llm-wiki/`: Python wiki toolkit. `agent/skills/`: skills users' agents run.
+
 ## Build and test
 
 - The workspace needs `protoc`, `pkg-config` and OpenSSL headers (`apt-get install -y protobuf-compiler pkg-config libssl-dev`), as CI installs.
