@@ -3,6 +3,7 @@ use anyhow::{bail, Result};
 use chrono::{DateTime, Utc};
 use clap::{Parser, Subcommand};
 use pasta_assistant::{
+    folder_mappings::{FolderRequest, Rclone},
     gmail_labels::{Gog, LabelContext, LabelRequest},
     Registry, Store, TaskEdit,
 };
@@ -75,8 +76,47 @@ enum Command {
         #[command(subcommand)]
         command: LabelCommand,
     },
+    /// Cloud folder listings and reviewed folder-to-JD ID mappings.
+    Folders {
+        #[command(subcommand)]
+        command: FolderCommand,
+    },
     RegistryCheck {
         path: PathBuf,
+    },
+}
+#[derive(Subcommand)]
+enum FolderCommand {
+    /// Record the folder tree of an rclone remote (`rclone lsjson --dirs-only -R`).
+    Scan {
+        #[arg(long)]
+        remote: String,
+    },
+    /// Folder paths from the latest scan of a remote.
+    Tree {
+        #[arg(long)]
+        remote: String,
+    },
+    /// Preview a `FolderRequest` JSON from stdin; no provider writes.
+    Preview {
+        #[arg(long)]
+        registry: PathBuf,
+    },
+    /// Operator approval of the exact reviewed digest (not exposed through MCP).
+    Approve {
+        id: String,
+        #[arg(long)]
+        digest: String,
+    },
+    Reject {
+        id: String,
+    },
+    Show {
+        id: String,
+    },
+    List {
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
     },
 }
 #[derive(Subcommand)]
@@ -116,6 +156,33 @@ enum LabelCommand {
         #[arg(long, default_value_t = 20)]
         limit: usize,
     },
+}
+async fn folder_command(store: &mut Store, command: FolderCommand) -> Result<serde_json::Value> {
+    Ok(match command {
+        FolderCommand::Scan { remote } => {
+            serde_json::to_value(store.scan_folders(&remote, &Rclone::default()).await?)?
+        }
+        FolderCommand::Tree { remote } => {
+            serde_json::json!({"remote":remote,"folders":store.folder_tree(&remote)?})
+        }
+        FolderCommand::Preview { registry } => {
+            let mut input = String::new();
+            std::io::stdin()
+                .take(1024 * 1024 + 1)
+                .read_to_string(&mut input)?;
+            if input.len() > 1024 * 1024 {
+                bail!("folder mapping request exceeds 1 MiB");
+            }
+            let request: FolderRequest = serde_json::from_str(&input)?;
+            serde_json::to_value(store.preview_folder_mapping(&registry, &request)?)?
+        }
+        FolderCommand::Approve { id, digest } => {
+            serde_json::to_value(store.approve_folder_mapping(&id, &digest)?)?
+        }
+        FolderCommand::Reject { id } => serde_json::to_value(store.reject_folder_mapping(&id)?)?,
+        FolderCommand::Show { id } => serde_json::to_value(store.folder_mapping(&id)?)?,
+        FolderCommand::List { limit } => serde_json::to_value(store.folder_mappings(limit)?)?,
+    })
 }
 async fn label_command(store: &mut Store, command: LabelCommand) -> Result<serde_json::Value> {
     if let LabelCommand::List { limit } = &command {
@@ -192,6 +259,7 @@ async fn main() -> Result<()> {
     let mut store = Store::open(&cli.database)?;
     let result = match cli.command {
         Command::Labels { command } => label_command(&mut store, command).await?,
+        Command::Folders { command } => folder_command(&mut store, command).await?,
         Command::Capture { source, source_id } => {
             let mut text = String::new();
             std::io::stdin()

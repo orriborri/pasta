@@ -20,6 +20,9 @@ pub struct Entry {
     pub gmail_label: bool,
     #[serde(default)]
     pub state: Option<String>,
+    /// Management-area job, such as `intake`, `tasks` or `journal`.
+    #[serde(default)]
+    pub role: Option<String>,
 }
 impl Entry {
     #[must_use]
@@ -468,4 +471,5 @@ mod tests {
     }
 }
 
+pub mod folder_mappings;
 pub mod gmail_labels;
