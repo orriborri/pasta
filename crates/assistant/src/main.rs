@@ -151,6 +151,20 @@ enum FolderCommand {
         #[arg(long, default_value_t = 20)]
         limit: usize,
     },
+    /// Print a shell script with `rclone copy` and `rclone check` for each approved
+    /// mapping. Runs nothing. Remotes in `--drive-remote` get `--download` on checks.
+    Plan {
+        #[arg(long)]
+        nas_root: PathBuf,
+        #[arg(long = "drive-remote")]
+        drive_remotes: Vec<String>,
+    },
+    /// Record whether an `rclone check` log for an approved mapping passed.
+    Verify {
+        id: String,
+        #[arg(long)]
+        log: PathBuf,
+    },
 }
 #[derive(Subcommand)]
 enum LabelCommand {
@@ -215,6 +229,10 @@ async fn folder_command(store: &mut Store, command: FolderCommand) -> Result<ser
         FolderCommand::Reject { id } => serde_json::to_value(store.reject_folder_mapping(&id)?)?,
         FolderCommand::Show { id } => serde_json::to_value(store.folder_mapping(&id)?)?,
         FolderCommand::List { limit } => serde_json::to_value(store.folder_mappings(limit)?)?,
+        FolderCommand::Verify { id, log } => {
+            serde_json::to_value(store.verify_folder_mapping(&id, &log)?)?
+        }
+        FolderCommand::Plan { .. } => unreachable!("main prints the plan script itself"),
     })
 }
 fn registry_command(store: &mut Store, command: RegistryCommand) -> Result<serde_json::Value> {
@@ -311,6 +329,20 @@ async fn main() -> Result<()> {
     } = &cli.command
     {
         return mcp::run(cli.database, registry.clone(), *gmail_label_actions).await;
+    }
+    if let Command::Folders {
+        command: FolderCommand::Plan {
+            nas_root,
+            drive_remotes,
+        },
+    } = &cli.command
+    {
+        let store = Store::open(&cli.database)?;
+        print!(
+            "{}",
+            store.folder_migration_plan(nas_root, drive_remotes, &Rclone::default())?
+        );
+        return Ok(());
     }
     let mut store = Store::open(&cli.database)?;
     let result = match cli.command {
