@@ -13,6 +13,7 @@ serde = { workspace = true }
 schemars = { version = "1", features = ["chrono04"] }
 
 [dev-dependencies]
+kb-storage = { path = "../kb-storage", features = ["test-util"] }
 pasta-assistant = { path = "../assistant" }
 kb-fetchers = { path = "../kb-fetchers" }
 tokio = { workspace = true }

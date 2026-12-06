@@ -344,3 +344,31 @@ else:
     assert_eq!(evidence[0].content, expected_content);
     assert!(!temp.dir.join("notes.txt").exists());
 }
+
+#[tokio::test]
+async fn search_finds_record_offline_with_fake_embedder() {
+    use kb_storage::{Embedder, VectorStore};
+    use std::sync::Arc;
+
+    let temp = TempConfig::new();
+    let embedder = Arc::new(Embedder::fake(16));
+    let texts = vec!["quarterly budget review".to_string()];
+    let embeddings = embedder.embed_batch(&texts).await.unwrap();
+    VectorStore::new(&temp.config, Arc::clone(&embedder))
+        .upsert(
+            &["r1".to_string()],
+            &texts,
+            &["vault".to_string()],
+            &[String::new()],
+            &["2026-01-01 00:00".to_string()],
+            &[String::new()],
+            embeddings,
+        )
+        .await
+        .unwrap();
+
+    let hits = kb_query::search(&temp.config, embedder, "quarterly budget review", None, 5)
+        .await
+        .unwrap();
+    assert_eq!(hits.first().map(|h| h.record_id.as_str()), Some("r1"));
+}

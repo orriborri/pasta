@@ -12,7 +12,7 @@ const OLLAMA_DIMS: usize = 768;
 /// A text embedder. Created once at each entry point with [`Embedder::init`]
 /// and passed to whatever needs it. There is no process-wide instance, so an
 /// embedder can only exist after it has been created.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum Embedder {
     OpenAi {
         key: String,
@@ -105,6 +105,16 @@ impl Embedder {
             #[cfg(any(test, feature = "test-util"))]
             Self::Fake { dims } => Ok(texts.iter().map(|t| fake_vector(t, *dims)).collect()),
         }
+    }
+}
+
+// Hand-written so the OpenAI API key never reaches logs or panic messages.
+impl std::fmt::Debug for Embedder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Embedder")
+            .field("model", &self.model_name())
+            .field("dims", &self.dims())
+            .finish()
     }
 }
 
