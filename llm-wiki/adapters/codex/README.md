@@ -12,4 +12,4 @@ Install both skills:
 bash llm-wiki/skills/install-personal-skills.sh --codex
 ```
 
-The same open `SKILL.md` bundles are used for Claude and Codex. Use `personal-agent` for personal-assistant workflows; durable personal information is delegated to `raw-inbox-memory`, which writes to Pasta's `0. Inbox/Raw/` rather than a Codex-specific memory mechanism.
+The same open `SKILL.md` bundles are used for Claude and Codex. Use `personal-agent` for personal-assistant workflows; durable personal information is delegated to `raw-inbox-memory`, which writes to Pasta's intake `Raw/` folder rather than a Codex-specific memory mechanism.

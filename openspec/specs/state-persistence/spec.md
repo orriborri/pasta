@@ -90,7 +90,7 @@ The system SHALL strip YAML frontmatter before constructing the search query for
 - **THEN** the document title (filename stem) is used as the search query instead
 
 ### Requirement: Triage patterns persisted as JSON
-The system SHALL store triage patterns in `0. Inbox/triage-patterns.json` with fields: source, keywords, column, hits, misses, last_updated.
+The system SHALL store triage patterns in `triage-patterns.json` in the Intake (the `intake` role's ID folder) with fields: source, keywords, column, hits, misses, last_updated.
 
 #### Scenario: First pattern created
 - **WHEN** a source+keyword→column combination is seen 3 times consistently

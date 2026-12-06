@@ -1,8 +1,22 @@
 use chrono::{Local, NaiveDate};
 use std::fs;
 
+use std::path::PathBuf;
+
 use pasta_common::note;
 use pasta_common::vault::Vault;
+
+/// The tasks folder, or a logged skip of `job` when the `tasks` role has no
+/// usable folder, so the job does not run against the wrong place.
+fn tasks_dir_or_log(vault: &Vault, job: &str) -> Option<PathBuf> {
+    match vault.tasks() {
+        Ok(dir) => Some(dir),
+        Err(e) => {
+            crate::util::log("vault-manager", &format!("{job} skipped: {e}"));
+            None
+        }
+    }
+}
 
 pub fn run(vault: &Vault) {
     deduplicate_tasks(vault);
@@ -17,7 +31,9 @@ pub fn run(vault: &Vault) {
 /// Give Linear-sourced tasks an `issue:` frontmatter field (e.g. `AD-359`),
 /// derived from `source_url`, so the issue key is queryable without parsing the URL.
 fn backfill_issue_tags(vault: &Vault) {
-    let tasks_dir = vault.tasks();
+    let Some(tasks_dir) = tasks_dir_or_log(vault, "backfill issue tags") else {
+        return;
+    };
     let mut tagged = 0;
 
     for path in vault.walk_md(&tasks_dir) {
@@ -57,7 +73,9 @@ fn backfill_issue_tags(vault: &Vault) {
 fn deduplicate_tasks(vault: &Vault) {
     use std::collections::HashMap;
 
-    let tasks_dir = vault.tasks();
+    let Some(tasks_dir) = tasks_dir_or_log(vault, "deduplicate tasks") else {
+        return;
+    };
     let archive_dir = vault.stale_archive();
     fs::create_dir_all(&archive_dir).ok();
 
@@ -165,7 +183,9 @@ fn extract_mr_from_name(name: &str) -> Option<String> {
 }
 
 fn close_merged_mr_tasks(vault: &Vault) {
-    let tasks_dir = vault.tasks();
+    let Some(tasks_dir) = tasks_dir_or_log(vault, "close merged MR tasks") else {
+        return;
+    };
 
     for path in vault.walk_md(&tasks_dir) {
         let Ok(content) = fs::read_to_string(&path) else {
@@ -240,7 +260,9 @@ fn parse_mr_url(url: &str) -> Option<(String, &str)> {
 }
 
 fn flag_stale_tasks(vault: &Vault) {
-    let tasks_dir = vault.tasks();
+    let Some(tasks_dir) = tasks_dir_or_log(vault, "flag stale tasks") else {
+        return;
+    };
     let cutoff = Local::now().date_naive() - chrono::Duration::days(14);
 
     for path in vault.walk_md(&tasks_dir) {
@@ -294,8 +316,16 @@ fn cleanup_old_logs() {
 fn update_triage_patterns(vault: &Vault) {
     use pasta_common::vault::{load_triage_patterns, save_triage_patterns, TriagePattern};
 
-    let tasks_dir = vault.tasks();
-    let mut patterns = load_triage_patterns(vault);
+    let Some(tasks_dir) = tasks_dir_or_log(vault, "triage patterns") else {
+        return;
+    };
+    let mut patterns = match load_triage_patterns(vault) {
+        Ok(patterns) => patterns,
+        Err(e) => {
+            crate::util::log("vault-manager", &format!("triage patterns skipped: {e}"));
+            return;
+        }
+    };
     let today = Local::now().format("%Y-%m-%d").to_string();
 
     // Decay: reduce hits for patterns not updated in 30+ days
@@ -378,12 +408,16 @@ fn update_triage_patterns(vault: &Vault) {
         }
     }
 
-    save_triage_patterns(vault, &patterns);
+    if let Err(e) = save_triage_patterns(vault, &patterns) {
+        crate::util::log("vault-manager", &format!("triage patterns not saved: {e}"));
+    }
 }
 
 fn find_initiatives(vault: &Vault) -> Vec<(String, String)> {
     // Returns (name, description) for each initiative — identified by having a matching subfolder
-    let tasks_dir = vault.tasks();
+    let Some(tasks_dir) = tasks_dir_or_log(vault, "find initiatives") else {
+        return Vec::new();
+    };
     let mut initiatives = Vec::new();
     let Ok(entries) = fs::read_dir(&tasks_dir) else {
         return initiatives;
@@ -412,7 +446,9 @@ fn find_initiatives(vault: &Vault) -> Vec<(String, String)> {
 fn route_new_tasks_sync(vault: &Vault) {
     // Synchronous wrapper — routes tasks using simple keyword matching against initiatives
     // (LanceDB search requires async; for vault-maintenance we use keyword fallback)
-    let tasks_dir = vault.tasks();
+    let Some(tasks_dir) = tasks_dir_or_log(vault, "route new tasks") else {
+        return;
+    };
     let initiatives = find_initiatives(vault);
     if initiatives.is_empty() {
         return;
@@ -441,7 +477,7 @@ fn route_new_tasks_sync(vault: &Vault) {
         }
 
         let content = fs::read_to_string(&path).unwrap_or_default();
-        // Pending tasks stay in Tasks/ until approved so they remain in the queue.
+        // Pending tasks stay in the tasks folder root until approved so they remain in the queue.
         if note::has_value(&content, "status", pasta_common::vault::STATUS_PENDING) {
             continue;
         }
@@ -516,7 +552,9 @@ fn match_project_to_initiative(project: &str, initiative: &str) -> bool {
 
 /// Async version using LanceDB embeddings for semantic matching
 pub async fn route_new_tasks_semantic(vault: &Vault) {
-    let tasks_dir = vault.tasks();
+    let Some(tasks_dir) = tasks_dir_or_log(vault, "route new tasks") else {
+        return;
+    };
     let initiatives = find_initiatives(vault);
     if initiatives.is_empty() {
         return;

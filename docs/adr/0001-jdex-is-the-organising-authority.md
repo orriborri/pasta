@@ -10,5 +10,5 @@ Everything Pasta organises is filed by one permanent **JD ID** from the **JDex r
 ## Consequences
 
 - The PARA folder-placement audit, PARA link repair and archive moves are removed.
-- Task loading, inbox processing and daily-note generation are re-pointed to management-area JD IDs.
+- Task loading, inbox capture and daily-note generation are re-pointed to management-area JD IDs, which the JDex registry names with a `role` (`intake`, `tasks`, `journal`). Inbox processing was never compiled, so it is removed rather than re-pointed.
 - The intake can pile up, because classification needs an approved ID. Pasta proposing new IDs for review is how that is kept in check.

@@ -198,7 +198,9 @@ async fn index_with_vault_writes(
     let entity_mgr = kb_pipeline::entity_manager::EntityManager::new(&vault, allowlist);
     if write_vault_metadata {
         let discoveries = entity_mgr.update_from_records(&all_records);
-        kb_pipeline::discoveries::surface_discoveries(&vault, &discoveries);
+        if let Err(e) = kb_pipeline::discoveries::surface_discoveries(&vault, &discoveries) {
+            tracing::warn!("discoveries not surfaced: {e}");
+        }
     }
 
     // Hash filter unchanged records

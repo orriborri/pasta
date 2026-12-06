@@ -2,12 +2,17 @@
 # model: sonnet · engine: 0.23.0 · 2026-09-29T08:48:08.131Z
 task: Summarize the Q3 Pricing project note in one paragraph.
 files:
+  jdex-registry.json: |
+    {"entries": [
+      {"jd_id": "00.02", "label": "Tasks", "state": "management", "role": "tasks"},
+      {"jd_id": "00.03", "label": "Journal", "state": "management", "role": "journal"}
+    ]}
   1. Projects/Pricing/Q3-Pricing.md: |
     # Q3 Pricing
     Goal: raise entry tier price by 8% with grandfathering for existing customers.
     Status: rollout finished 2026-09-15; churn stayed flat.
     Follow-up: review results in November.
-  Tasks/Board.md: |
+  00-09 System/00 Management/00.02 Tasks/Board.md: |
     # Board
     - [ ] Send invoice #today (RP-601)
 checks:

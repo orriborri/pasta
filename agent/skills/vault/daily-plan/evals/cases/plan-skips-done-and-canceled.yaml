@@ -2,7 +2,12 @@
 # model: sonnet · engine: 0.23.0 · 2026-09-29T08:48:08.131Z
 task: What should I do today? The vault is in this directory.
 files:
-  0. Inbox/Daily/2026-09-29.md: |
+  jdex-registry.json: |
+    {"entries": [
+      {"jd_id": "00.02", "label": "Tasks", "state": "management", "role": "tasks"},
+      {"jd_id": "00.03", "label": "Journal", "state": "management", "role": "journal"}
+    ]}
+  00-09 System/00 Management/00.03 Journal/2026-09-29.md: |
     # 2026-09-29
 
     ## Focus
@@ -17,7 +22,7 @@ files:
     1. 
     2. 
     3. 
-  Tasks/Board.md: |
+  00-09 System/00 Management/00.02 Tasks/Board.md: |
     # Board
     - [ ] Send corrected invoice to Nordlicht #today 📅 2026-09-29 (RP-101)
     - [ ] Prepare Q4 pricing draft #this-week 📅 2026-10-02 (RP-102)

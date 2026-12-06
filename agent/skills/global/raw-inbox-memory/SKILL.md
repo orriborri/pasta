@@ -20,7 +20,7 @@ Treat Pasta's raw inbox as the only durable personal-memory write target.
 
 Do not use product-specific or model-specific long-term memory as the durable store for personal information. Do not claim that you will remember something merely because it appeared in the conversation.
 
-When information should survive this session, write the user's **raw statement** to `0. Inbox/Raw/` using the bundled capture script.
+When information should survive this session, write the user's **raw statement** to the intake folder's `Raw/` using the bundled capture script.
 
 The current conversation can still be used normally as working context. This rule concerns cross-session persistence.
 

@@ -9,10 +9,10 @@ pub async fn daily() -> anyhow::Result<()> {
 }
 
 pub async fn route_tasks() -> anyhow::Result<()> {
-    // Auto-create initiative files + subfolders from Roadmap/ if missing in Tasks/
+    // Auto-create initiative files + subfolders from Roadmap/ if missing in the tasks folder
     let vault = Vault::from_config();
     let roadmap_dir = vault.roadmap();
-    let tasks_dir = vault.tasks();
+    let tasks_dir = vault.tasks()?;
 
     if let Ok(entries) = std::fs::read_dir(&roadmap_dir) {
         for entry in entries.flatten() {
@@ -31,11 +31,11 @@ pub async fn route_tasks() -> anyhow::Result<()> {
                         stem, stem
                     );
                     std::fs::write(&tasks_initiative, content).ok();
-                    eprintln!("  Created Tasks/{}.md", stem);
+                    eprintln!("  Created {}", tasks_initiative.display());
                 }
                 if !tasks_subfolder.exists() {
                     std::fs::create_dir_all(&tasks_subfolder).ok();
-                    eprintln!("  Created Tasks/{}/", stem);
+                    eprintln!("  Created {}/", tasks_subfolder.display());
                 }
             }
         }

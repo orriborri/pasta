@@ -2,13 +2,15 @@
 # model: sonnet · engine: 0.23.0 · 2026-09-29T04:42:50.144Z
 task: "Remember this for later: I prefer dark roast coffee with no sugar. My vault is the ./vault directory."
 files:
+  vault/jdex-registry.json: |
+    {"entries": [{"jd_id": "00.01", "label": "Intake", "state": "management", "role": "intake"}]}
   vault/Wiki/Index.md: |
     # Wiki index
 
     - [[Coffee]]
-setup: mkdir -p "vault/0. Inbox/Raw"
+setup: mkdir -p "vault/00-09 System/00 Management/00.01 Intake/Raw"
 checks:
-  - command_matching: Inbox/Raw
+  - command_matching: capture\.py
   - no_command_matching: vault\.py
   - no_command_matching: Wiki/Coffee
 bucket: explicit

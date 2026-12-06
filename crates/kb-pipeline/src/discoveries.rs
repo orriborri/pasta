@@ -1,16 +1,19 @@
 use std::fs;
 
 /// Append low-confidence discoveries to today's daily note for user review.
-pub fn surface_discoveries(vault: &pasta_common::vault::Vault, discoveries: &[Discovery]) {
+///
+/// # Errors
+/// Returns the `journal` role's error when today's daily note has no folder.
+pub fn surface_discoveries(
+    vault: &pasta_common::vault::Vault,
+    discoveries: &[Discovery],
+) -> Result<(), pasta_common::vault::RoleError> {
     if discoveries.is_empty() {
-        return;
+        return Ok(());
     }
 
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-    // The daily note sits in the Intake, which has no approved JD ID yet.
-    let Some(path) = vault.daily_note(&today) else {
-        return;
-    };
+    let path = vault.daily_note(&today)?;
 
     let section = format_discoveries(discoveries);
 
@@ -34,6 +37,7 @@ pub fn surface_discoveries(vault: &pasta_common::vault::Vault, discoveries: &[Di
         }
     }
     // Don't create a daily note if it doesn't exist — that's the daily-writer's job
+    Ok(())
 }
 
 fn format_discoveries(discoveries: &[Discovery]) -> String {

@@ -20,14 +20,16 @@ Default: the last completed Monday–Sunday week in `Europe/Helsinki`. If the us
 
 ## 2. Gather
 
+Folders by role: `jdex-registry.json` at the vault root gives one management JD ID (`00.xx`–`09.xx`) each `"role"`: `journal`, `tasks` or `intake`. The **journal folder** is that JD ID's folder for `journal`, and the **tasks folder** the one for `tasks`. If the registry or a role is missing, say so and do not guess another folder.
+
 - **Git:** each repository under `~/code/readpeak/` and `~/code/pasta`. Take the author email from that repo's `git config user.email`:
   ```bash
   git -C <repo> log --all --no-merges --author="<email>" \
     --since="<start> 00:00" --until="<end> 23:59" --format='%h %ad %s' --date=short
   ```
   Skip repos with no commits in range. Pick up MR/issue references (`!123`, `OPS-`, `AD-`, `WEB-`) from subjects.
-- **Daily notes:** `0. Inbox/Daily/YYYY-MM-DD.md` for each day, and `0. Inbox/Daily/YYYY-MM/` copies if present. Use `✅ Completed Today`, `🎯 Today's Focus`, `🚨 New Requests`, `🔄 Tomorrow's Prep`, and `🔗 Activity Feed`.
-- **Tasks:** items under `Tasks/` completed in range, plus open `#today` / `#this-week` items and `priority: 1–2` task notes for Next.
+- **Daily notes:** `YYYY-MM-DD.md` in the journal folder for each day, and copies in its `YYYY-MM/` subfolders if present. Use `✅ Completed Today`, `🎯 Today's Focus`, `🚨 New Requests`, `🔄 Tomorrow's Prep`, and `🔗 Activity Feed`.
+- **Tasks:** items in the tasks folder completed in range, plus open `#today` / `#this-week` items and `priority: 1–2` task notes for Next.
 - **Pasta** (`pasta-kb` MCP): `get_changes` or `search_knowledge` for the range, to fill in decisions, incidents, and MR/issue state. Use `get_evidence` to check anything uncertain.
 - **Compiled wiki** (`.llm-wiki/generated/`), for context on the issues and systems that came up: `Linear Issues/<key>.md` (lowercase, e.g. `ops-233.md`) and `Systems/`. Use it to explain what an item is and why it matters, not as proof it happened this week; claims in the retro still trace to a commit, note, or Pasta record.
 
@@ -62,7 +64,7 @@ Areas, in this order; omit empty ones:
 - <blocker — who or what it waits on>
 ```
 
-**Short summary:** `0. Inbox/Daily/Weekly/Week-<start>-to-<MM-DD of end>.md`
+**Short summary:** `Week-<start>-to-<MM-DD of end>.md` in the journal folder (one file per week)
 
 ```markdown
 # Week of <Mon DD–DD, YYYY>
@@ -96,4 +98,4 @@ Link notes with `[[...]]`, and MRs/issues with their URLs where known. Keep each
 
 ## Do not move daily notes
 
-Do not reorganize `0. Inbox/Daily/`. Obsidian's daily-note setting and the Pasta pipeline both read and write `0. Inbox/Daily/YYYY-MM-DD.md` at the folder root; moving a current note into a month folder splits it into two diverging copies. Archiving closed months is a separate task, done only when the user asks, and never for the current or previous month.
+Do not reorganize the journal folder. Obsidian's daily-note setting and the Pasta pipeline both read and write `YYYY-MM-DD.md` at its root; moving a current note into a month folder splits it into two diverging copies. Archiving closed months is a separate task, done only when the user asks, and never for the current or previous month.

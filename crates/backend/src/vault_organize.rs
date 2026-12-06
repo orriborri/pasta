@@ -6,6 +6,7 @@ use anyhow::Result;
 use chrono::{Local, NaiveDate, TimeZone};
 use std::collections::HashMap;
 use std::fs;
+use std::path::Path;
 
 use kb_core::Record;
 use kb_storage::ParquetStore;
@@ -50,18 +51,16 @@ fn daily_candidates(records: &[Record], today: NaiveDate) -> Vec<(String, String
         .collect()
 }
 
-/// Generate the daily activity feed from recent kb-engine records.
+/// Generate the daily activity feed from recent kb-engine records. The note
+/// goes in the `journal` role's folder.
 ///
 /// # Errors
-/// Returns an error if the daily note cannot be written.
+/// Returns an error when the `journal` role has no usable folder, or the daily
+/// note cannot be written.
 pub async fn generate_daily(vault: &Vault) -> Result<()> {
     let today = Local::now().format("%Y-%m-%d").to_string();
     let today_date = Local::now().date_naive();
-    // The daily note lives in the Intake, which has no approved JD ID yet, so
-    // there is nothing to write until it does.
-    let Some(daily_path) = vault.daily_note(&today) else {
-        return Ok(());
-    };
+    let daily_path = vault.daily_note(&today)?;
 
     // Pull the current version of each record from kb-engine's Parquet store.
     let cfg = pasta_common::config::kb_config();
@@ -94,10 +93,21 @@ pub async fn generate_daily(vault: &Vault) -> Result<()> {
         return Ok(());
     }
 
+    write_daily_note(&daily_path, &today, &activity)?;
+    tracing::info!(items = activity.len(), "daily: generated activity feed");
+    Ok(())
+}
+
+/// Write `activity` into the daily note at `daily_path` as its activity feed
+/// section, replacing an earlier feed and keeping the sections after it.
+///
+/// # Errors
+/// Returns an error when the note's folder or file cannot be written.
+fn write_daily_note(daily_path: &Path, today: &str, activity: &[ActivityItem]) -> Result<()> {
     // Format activity section grouped by source.
     let mut section = String::from("\n## 🔗 Activity Feed\n\n");
     let mut by_source: HashMap<&str, Vec<&ActivityItem>> = HashMap::new();
-    for item in &activity {
+    for item in activity {
         by_source.entry(item.0.as_str()).or_default().push(item);
     }
     for (source, items) in &by_source {
@@ -124,7 +134,7 @@ pub async fn generate_daily(vault: &Vault) -> Result<()> {
     }
 
     // Write to daily note, preserving content after the activity feed section.
-    let existing = fs::read_to_string(&daily_path).unwrap_or_default();
+    let existing = fs::read_to_string(daily_path).unwrap_or_default();
     let updated = if existing.contains("## 🔗 Activity Feed") {
         let before = existing
             .split("## 🔗 Activity Feed")
@@ -141,9 +151,10 @@ pub async fn generate_daily(vault: &Vault) -> Result<()> {
         format!("{}\n{}", existing.trim_end(), section)
     };
 
-    fs::create_dir_all(daily_path.parent().unwrap()).ok();
-    fs::write(&daily_path, updated).ok();
-    tracing::info!(items = activity.len(), "daily: generated activity feed");
+    if let Some(dir) = daily_path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    fs::write(daily_path, updated)?;
     Ok(())
 }
 
@@ -204,6 +215,62 @@ mod tests {
             items,
             vec![("slack".to_string(), "latest version".to_string())],
             "the daily feed must list the record once, with its newest title"
+        );
+    }
+
+    #[tokio::test]
+    async fn daily_note_without_a_journal_role_is_a_clear_error() {
+        let dir =
+            std::env::temp_dir().join(format!("pasta-daily-no-journal-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("jdex-registry.json"),
+            r#"{"entries":[{"jd_id":"00.01","label":"Intake","state":"management","role":"intake"}]}"#,
+        )
+        .unwrap();
+
+        let err = generate_daily(&Vault::new(&dir)).await.unwrap_err();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(err.to_string().contains("`journal` role"), "{err}");
+    }
+
+    #[test]
+    fn daily_note_is_written_into_the_journal_role_folder() {
+        let dir = std::env::temp_dir().join(format!("pasta-daily-journal-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let journal = dir.join("00-09 System/00 Management/00.03 Journal");
+        std::fs::create_dir_all(&journal).unwrap();
+        std::fs::create_dir_all(dir.join("0. Inbox/Daily")).unwrap();
+        std::fs::write(
+            dir.join("jdex-registry.json"),
+            r#"{"entries":[{"jd_id":"00.03","label":"Journal","state":"management","role":"journal"}]}"#,
+        )
+        .unwrap();
+        let path = Vault::new(&dir).daily_note("2026-12-06").unwrap();
+        let first = [("slack".to_string(), "old item".to_string(), vec![])];
+        let second = [("gmail".to_string(), "new item".to_string(), vec![])];
+
+        write_daily_note(&path, "2026-12-06", &first).unwrap();
+        let mut note = std::fs::read_to_string(&path).unwrap();
+        note.push_str("\n## Notes\nmine\n");
+        std::fs::write(&path, note).unwrap();
+        write_daily_note(&path, "2026-12-06", &second).unwrap();
+
+        let written = std::fs::read_to_string(journal.join("2026-12-06.md"));
+        let old_inbox_empty = std::fs::read_dir(dir.join("0. Inbox/Daily"))
+            .unwrap()
+            .next()
+            .is_none();
+        let _ = std::fs::remove_dir_all(&dir);
+        let written = written.expect("the daily note must be in the journal folder");
+        assert!(written.contains("- new item"), "{written}");
+        assert!(!written.contains("old item"), "{written}");
+        assert!(written.contains("## Notes\nmine"), "{written}");
+        assert!(
+            old_inbox_empty,
+            "nothing may be written to the old daily folder"
         );
     }
 }

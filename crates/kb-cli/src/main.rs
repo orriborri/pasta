@@ -29,7 +29,7 @@ enum Cmd {
         #[arg(short, long, default_value = "10")]
         limit: usize,
     },
-    /// List records created within the last N days as JSON (for pasta inbox processing)
+    /// List records created within the last N days as JSON
     Recent {
         /// Look back this many days
         #[arg(long, default_value = "2")]

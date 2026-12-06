@@ -50,7 +50,7 @@ The durable flow is:
 ```text
 user statement
      ↓
-0. Inbox/Raw/       (verbatim/raw capture)
+intake Raw/        (verbatim/raw capture)
      ↓
 Pasta evidence
      ↓
