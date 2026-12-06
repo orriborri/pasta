@@ -270,8 +270,8 @@ fn assistant_capture_restart_import_retrieve_and_search_preserves_versions() {
     drop(store);
     let records = kb_fetchers::assistant::fetch(&path).unwrap();
     let parquet = temp.kb.store();
-    parquet.write_changed(&records).unwrap();
-    parquet.write_changed(&records).unwrap();
+    assert_eq!(parquet.write_changed(&records).unwrap(), records.len());
+    assert_eq!(parquet.write_changed(&records).unwrap(), 0);
     let record_id = format!("vault-assistant-{id}");
     let evidence = kb_query::get_evidence(&temp.kb, &[&record_id]).unwrap();
     assert_eq!(evidence.len(), 1);
@@ -601,4 +601,20 @@ fn get_context_reads_the_record_corpus_at_most_once() {
     let ctx = kb_query::get_context(&tc.kb, &issue, 50).unwrap();
     assert_eq!(ctx.evidence.len(), 2);
     assert!(tc.kb.store().corpus_reads() - before <= 1);
+}
+
+#[test]
+fn record_only_queries_leave_the_graph_database_alone() {
+    let tc = TempConfig::new();
+    tc.kb
+        .store()
+        .write(&[rec("git-only", Source::Git, Kind::Commit, at(2026, 1, 1))])
+        .unwrap();
+    let page = kb_query::get_changes(&tc.kb, None, None, 10).unwrap();
+    assert_eq!(page.records.len(), 1);
+    assert_eq!(
+        kb_query::get_evidence(&tc.kb, &["git-only"]).unwrap().len(),
+        1
+    );
+    assert!(!tc.config.graph_path().exists());
 }

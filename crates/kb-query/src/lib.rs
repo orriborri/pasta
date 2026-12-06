@@ -16,22 +16,27 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use std::sync::Arc;
 
-/// One opened knowledge base: the record store and the evidence graph. Open it
-/// once and pass it to every query, instead of reopening both per call.
+/// One opened knowledge base: the record store and the evidence graph.
+///
+/// Open it once and pass it to every query, instead of reopening both per
+/// call. The graph database is opened on first use, so queries that only read records
+/// (`get_changes`, `get_evidence`) never touch or create it.
 pub struct Kb {
     store: ParquetStore,
-    graph: GraphStore,
+    graph_path: std::path::PathBuf,
+    graph: std::sync::OnceLock<GraphStore>,
 }
 
 impl Kb {
-    /// Open the record store and the evidence graph under `config`.
+    /// Open the record store under `config`; the graph opens when first needed.
     ///
     /// # Errors
-    /// Returns error if the graph database cannot be opened.
+    /// Never fails today; kept fallible so opening can grow checks.
     pub fn open(config: &KbConfig) -> Result<Self> {
         Ok(Self {
             store: ParquetStore::new(config),
-            graph: GraphStore::open(config)?,
+            graph_path: config.graph_path(),
+            graph: std::sync::OnceLock::new(),
         })
     }
 
@@ -39,6 +44,15 @@ impl Kb {
     #[must_use]
     pub const fn store(&self) -> &ParquetStore {
         &self.store
+    }
+
+    /// The evidence graph, opened on first use.
+    fn graph(&self) -> Result<&GraphStore> {
+        if let Some(graph) = self.graph.get() {
+            return Ok(graph);
+        }
+        let graph = GraphStore::open_path(&self.graph_path)?;
+        Ok(self.graph.get_or_init(|| graph))
     }
 
     /// Store `records` as new snapshots, then rebuild the evidence graph from
@@ -50,7 +64,7 @@ impl Kb {
         self.store.write(records)?;
         let current = self.store.current(None, None)?;
         let relations = kb_pipeline::relations_from_records(&current);
-        self.graph.replace_all(&current, &relations)
+        self.graph()?.replace_all(&current, &relations)
     }
 }
 
@@ -242,6 +256,7 @@ pub async fn search(
             None
         }
     };
+    let mut corpus = None;
     let mut pool = limit
         .saturating_mul(SEARCH_POOL_FACTOR)
         .min(SEARCH_POOL_MAX);
@@ -268,7 +283,7 @@ pub async fn search(
         };
         // Fewer candidates than asked for means the indexes have no more to give.
         let exhausted = candidates.len() < pool;
-        let mut hits = filter_hits(config, candidates, filter)?;
+        let mut hits = filter_hits(config, &mut corpus, candidates, filter)?;
         if hits.len() >= limit || exhausted || pool >= SEARCH_POOL_MAX {
             hits.truncate(limit);
             outcome.hits = hits;
@@ -283,9 +298,11 @@ fn degraded_reason(e: &anyhow::Error) -> String {
     format!("semantic search unavailable, results are full-text only: {e:#}")
 }
 
-/// Keep the candidates that match `filter`, in rank order.
+/// Keep the candidates that match `filter`, in rank order. `corpus` caches
+/// the record corpus across calls, read on first need.
 fn filter_hits(
     config: &KbConfig,
+    corpus: &mut Option<Corpus>,
     candidates: Vec<kb_storage::SearchResult>,
     filter: &SearchFilter,
 ) -> Result<Vec<SearchHit>> {
@@ -296,8 +313,12 @@ fn filter_hits(
     // carries the source. A candidate with no record in Parquet fails them.
     let records = if needs_record {
         let ids: Vec<&str> = candidates.iter().map(|c| c.id.as_str()).collect();
-        let records: std::collections::HashMap<String, Record> = ParquetStore::new(config)
-            .evidence(&ids)?
+        let corpus = match corpus {
+            Some(corpus) => corpus,
+            None => corpus.insert(ParquetStore::new(config).snapshot()?),
+        };
+        let records: std::collections::HashMap<String, Record> = corpus
+            .evidence(&ids)
             .into_iter()
             .map(|r| (r.id.clone(), r))
             .collect();
@@ -436,7 +457,7 @@ pub fn get_entity(kb: &Kb, entity: &EntityRef) -> Result<EntityView> {
 }
 
 fn entity_view(kb: &Kb, corpus: &Corpus, entity: &EntityRef) -> Result<EntityView> {
-    let (out_degree, in_degree) = kb.graph.entity_degree(entity)?;
+    let (out_degree, in_degree) = kb.graph()?.entity_degree(entity)?;
     // "Present" means a backing record exists; a relation endpoint with no
     // record is known but not present.
     Ok(EntityView {
@@ -470,7 +491,7 @@ fn related_view(
     kind_filter: Option<RelationKind>,
     limit: usize,
 ) -> Result<RelatedView> {
-    let mut incident = kb.graph.relations_incident(entity)?;
+    let mut incident = kb.graph()?.relations_incident(entity)?;
     if let Some(k) = kind_filter {
         incident.retain(|r| r.predicate == k);
     }
@@ -531,7 +552,7 @@ pub fn get_context(kb: &Kb, entity: &EntityRef, limit: usize) -> Result<ContextV
 /// # Errors
 /// Returns error if the graph or Parquet cannot be read.
 pub fn get_timeline(kb: &Kb, entity: &EntityRef, limit: usize) -> Result<Vec<TimelineEntry>> {
-    let incident = kb.graph.relations_incident(entity)?;
+    let incident = kb.graph()?.relations_incident(entity)?;
 
     // Resolve the distinct evidence records once.
     let mut ids: Vec<String> = incident

@@ -293,10 +293,13 @@ impl Corpus {
     #[must_use]
     pub fn evidence(&self, ids: &[&str]) -> Vec<Record> {
         let want: std::collections::HashSet<&str> = ids.iter().copied().collect();
-        self.latest_by_id()
-            .into_iter()
-            .filter(|r| want.contains(r.id.as_str()))
-            .collect()
+        let mut latest = std::collections::BTreeMap::new();
+        for (record, _) in &self.versions {
+            if want.contains(record.id.as_str()) {
+                latest.insert(record.id.as_str(), record);
+            }
+        }
+        latest.into_values().cloned().collect()
     }
 
     /// Whether a current record belongs to the entity with this native ID: the
