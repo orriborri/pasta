@@ -14,7 +14,7 @@ use std::{
 
 mod backfill;
 mod gog;
-pub use backfill::{since_cutoff, Batch, BatchCandidate};
+pub use backfill::{since_cutoff, Batch, BatchCandidate, SkippedMessage};
 pub use gog::Gog;
 
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]

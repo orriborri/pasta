@@ -94,7 +94,11 @@ pasta-assistant --database /data/assistant.sqlite labels approve-batch BATCH_ID 
 ```
 
 Candidates that get no proposal (unknown or low-confidence) receive no label and
-are listed as `unclassified` in the batch for review. The batch digest covers every
+are listed as `unclassified` in the batch for review. Messages the scan passes over
+because their live Gmail content no longer matches the retained evidence, or because
+Gmail could not be read for them, are listed as `skipped` with the reason, and the
+command prints a warning with the count. They stay eligible and are checked again on
+a later scan. If every Gmail read in a scan fails, the scan fails and stores nothing. The batch digest covers every
 proposal's ID, plan digest and state, so changing or rejecting any of them makes an
 old digest stale. `approve-batch` approves the open proposals and skips rejected
 ones; each approval still checks its own digest. Applying remains one

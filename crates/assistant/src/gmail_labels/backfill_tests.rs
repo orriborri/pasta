@@ -359,3 +359,62 @@ fn window_is_whole_years_back_from_now() {
         assert!(since_cutoff(bad, now).is_err(), "{bad} should be refused");
     }
 }
+
+#[tokio::test]
+async fn backfill_lists_changed_and_unreadable_messages_as_skipped() {
+    let fixture = Fixture::new();
+    fixture.add_message("msg-ok", 5, &[]);
+    fixture.add_message("msg-changed", 6, &[]);
+    fixture.add_message("msg-gone", 7, &[]);
+    {
+        let mut live = fixture.gmail.messages.lock().unwrap();
+        live.get_mut("msg-changed").unwrap().content_version = "edited".into();
+        live.remove("msg-gone");
+    }
+    let mut store = fixture.store();
+
+    let batch = fixture.scan(&mut store, 10).await;
+
+    assert_eq!(message_ids(&batch.candidates), ["msg-ok"]);
+    let mut skipped: Vec<(String, String)> = batch
+        .skipped
+        .iter()
+        .map(|skip| (skip.message.message_id.clone(), skip.reason.clone()))
+        .collect();
+    skipped.sort();
+    assert_eq!(skipped.len(), 2);
+    assert_eq!(skipped[0].0, "msg-changed");
+    assert!(skipped[0].1.contains("no longer matches retained evidence"));
+    assert_eq!(skipped[1].0, "msg-gone");
+    assert!(skipped[1].1.contains("Gmail read failed"));
+    // The stored batch shows the same list, and skipped messages are offered again later.
+    assert_eq!(
+        store.gmail_label_batch(&batch.id).unwrap().skipped,
+        batch.skipped
+    );
+    let again = fixture.scan(&mut store, 10).await;
+    assert_eq!(again.skipped.len(), 2);
+}
+
+#[tokio::test]
+async fn backfill_fails_and_stores_nothing_when_every_gmail_read_fails() {
+    let fixture = Fixture::new();
+    fixture.add_message("msg-1", 5, &[]);
+    fixture.add_message("msg-2", 6, &[]);
+    fixture.gmail.messages.lock().unwrap().clear();
+    let mut store = fixture.store();
+
+    let error = store
+        .backfill_gmail_labels(&fixture.context.evidence_dir, "2y", 10, &fixture.gmail)
+        .await
+        .unwrap_err();
+
+    assert!(error.to_string().contains("every Gmail read"));
+    let batches: i64 = store
+        .0
+        .query_row("SELECT count(*) FROM gmail_label_batches", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(batches, 0);
+}

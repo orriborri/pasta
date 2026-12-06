@@ -343,11 +343,18 @@ async fn batch_label_command(
             batch,
             registry,
         } => match batch {
-            None => serde_json::to_value(
-                store
+            None => {
+                let batch = store
                     .backfill_gmail_labels(&evidence_dir, &since, batch_size, &Gog::default())
-                    .await?,
-            )?,
+                    .await?;
+                if !batch.skipped.is_empty() {
+                    eprintln!(
+                        "warning: {} retained message(s) skipped and left unlabelled; see `skipped` for each reason",
+                        batch.skipped.len()
+                    );
+                }
+                serde_json::to_value(batch)?
+            }
             Some(id) => {
                 let registry = registry.context("--batch requires --registry")?;
                 let mut input = String::new();

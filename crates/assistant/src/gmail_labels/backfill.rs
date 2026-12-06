@@ -22,6 +22,15 @@ pub struct BatchCandidate {
     pub evidence_record_id: String,
 }
 
+/// A retained message a scan passed over for a reason the owner should see. It is not
+/// marked as handled, so a later scan checks it again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkippedMessage {
+    #[serde(flatten)]
+    pub message: BatchCandidate,
+    pub reason: String,
+}
+
 /// A stored set of candidates and their proposed actions. `digest` covers every
 /// action's ID, plan digest and state, so any change after review makes it stale.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -33,6 +42,9 @@ pub struct Batch {
     pub actions: Vec<Action>,
     /// Candidates with no proposal (unknown or low-confidence). They get no label.
     pub unclassified: Vec<BatchCandidate>,
+    /// Messages the scan that started this batch passed over: live content no longer
+    /// matches retained evidence, or Gmail could not be read for them.
+    pub skipped: Vec<SkippedMessage>,
 }
 
 /// The start of a backfill window such as `2y`: whole years back from `now`.
@@ -60,7 +72,7 @@ impl Store {
         self.0.execute_batch(
             "CREATE TABLE IF NOT EXISTS gmail_label_batches (
           id TEXT PRIMARY KEY, window TEXT NOT NULL, created_at TEXT NOT NULL,
-          candidates TEXT NOT NULL);
+          candidates TEXT NOT NULL, skipped TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS gmail_label_batch_actions (
           action_id TEXT PRIMARY KEY REFERENCES gmail_label_actions(id),
           batch_id TEXT NOT NULL REFERENCES gmail_label_batches(id));
@@ -73,10 +85,13 @@ impl Store {
     /// Start a batch of up to `batch_size` retained messages from `since` that have no
     /// proposal, no batch membership and no live `JDex/` label. Scanning resumes after
     /// the window's cursor and wraps around once. The batch is stored, so a stopped run
-    /// is finished by attaching proposals to it rather than by scanning again.
+    /// is finished by attaching proposals to it rather than by scanning again. Messages
+    /// whose live content no longer matches retained evidence, or whose Gmail read
+    /// fails, are listed in the batch's `skipped` with the reason.
     /// # Errors
-    /// Rejects a zero batch size or a bad window, unreadable or corrupt retained
-    /// evidence, and provider read failures. Nothing is stored in those cases.
+    /// Rejects a zero batch size or a bad window and unreadable or corrupt retained
+    /// evidence. Fails when every Gmail read of the run failed, so an unusable provider
+    /// is not reported as a mailbox of skipped messages. Nothing is stored in those cases.
     pub async fn backfill_gmail_labels(
         &mut self,
         evidence_dir: &Path,
@@ -103,6 +118,9 @@ impl Store {
             record_ids.partition_point(|id| *id <= position)
         });
         let mut candidates: Vec<BatchCandidate> = Vec::new();
+        let mut skipped: Vec<SkippedMessage> = Vec::new();
+        let mut read_ok = false;
+        let mut first_read_error = None;
         let mut last = None;
         for record_id in record_ids[start..].iter().chain(&record_ids[..start]) {
             if candidates.len() == batch_size {
@@ -127,22 +145,64 @@ impl Store {
             if handled.contains(&(candidate.account.clone(), candidate.message_id.clone())) {
                 continue;
             }
-            let snapshot = provider
+            let snapshot = match provider
                 .snapshot(&candidate.account, &candidate.message_id)
-                .await?
-                .normalize()?;
-            if has_jdex_label(&snapshot)
-                || snapshot.content_version
-                    != message_version(&source["full_message"], &candidate.message_id)?
+                .await
+                .and_then(Snapshot::normalize)
             {
+                Ok(snapshot) => snapshot,
+                Err(error) => {
+                    let reason = format!("Gmail read failed: {error:#}");
+                    first_read_error.get_or_insert_with(|| {
+                        format!("message {}: {reason}", candidate.message_id)
+                    });
+                    skipped.push(SkippedMessage {
+                        message: candidate,
+                        reason,
+                    });
+                    continue;
+                }
+            };
+            read_ok = true;
+            if has_jdex_label(&snapshot) {
+                continue;
+            }
+            if snapshot.content_version
+                != message_version(&source["full_message"], &candidate.message_id)?
+            {
+                skipped.push(SkippedMessage {
+                    message: candidate,
+                    reason:
+                        "live Gmail content no longer matches retained evidence; refresh evidence"
+                            .into(),
+                });
                 continue;
             }
             last = Some(record_id.clone());
             candidates.push(candidate);
         }
 
+        if let (false, Some(error)) = (read_ok, first_read_error) {
+            bail!("every Gmail read in this backfill failed; nothing stored ({error})");
+        }
+        // A full batch leaves the cursor on its last candidate. A batch that ran short
+        // scanned the whole corpus, so the next run starts from the beginning.
+        let cursor = last.filter(|_| candidates.len() == batch_size);
+        let id = self.store_batch(since, &candidates, &skipped, cursor.as_deref())?;
+        self.gmail_label_batch(&id)
+    }
+
+    /// Store a scanned batch and move the window's cursor (`None` clears it), together.
+    fn store_batch(
+        &mut self,
+        since: &str,
+        candidates: &[BatchCandidate],
+        skipped: &[SkippedMessage],
+        cursor: Option<&str>,
+    ) -> Result<String> {
         let created_at = Utc::now().to_rfc3339();
-        let candidates_json = serde_json::to_string(&candidates)?;
+        let candidates_json = serde_json::to_string(candidates)?;
+        let skipped_json = serde_json::to_string(skipped)?;
         let id = digest(&[
             "gmail-label-batch",
             since,
@@ -153,12 +213,10 @@ impl Store {
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
-            "INSERT INTO gmail_label_batches VALUES (?1,?2,?3,?4)",
-            params![id, since, created_at, candidates_json],
+            "INSERT INTO gmail_label_batches VALUES (?1,?2,?3,?4,?5)",
+            params![id, since, created_at, candidates_json, skipped_json],
         )?;
-        // A full batch leaves the cursor on its last candidate. A batch that ran short
-        // scanned the whole corpus, so the next run starts from the beginning.
-        match last.filter(|_| candidates.len() == batch_size) {
+        match cursor {
             Some(position) => {
                 tx.execute(
                     "INSERT INTO gmail_backfill_cursors(window,position) VALUES (?1,?2)
@@ -174,7 +232,7 @@ impl Store {
             }
         }
         tx.commit()?;
-        self.gmail_label_batch(&id)
+        Ok(id)
     }
 
     /// Preview reviewed classifications as proposals in an open batch. Each request must
@@ -232,15 +290,16 @@ impl Store {
     /// Returns an error for unknown batches and corrupt stored candidates or actions.
     pub fn gmail_label_batch(&self, id: &str) -> Result<Batch> {
         self.batch_schema()?;
-        let (window, candidates): (String, String) = self
+        let (window, candidates, skipped): (String, String, String) = self
             .0
             .query_row(
-                "SELECT window,candidates FROM gmail_label_batches WHERE id=?1",
+                "SELECT window,candidates,skipped FROM gmail_label_batches WHERE id=?1",
                 [id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .context("unknown Gmail label batch")?;
         let candidates: Vec<BatchCandidate> = serde_json::from_str(&candidates)?;
+        let skipped: Vec<SkippedMessage> = serde_json::from_str(&skipped)?;
         let action_ids = {
             let mut query = self.0.prepare(
                 "SELECT action_id FROM gmail_label_batch_actions WHERE batch_id=?1 ORDER BY rowid",
@@ -278,6 +337,7 @@ impl Store {
             candidates,
             actions,
             unclassified,
+            skipped,
         })
     }
 
