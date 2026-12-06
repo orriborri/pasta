@@ -1,5 +1,5 @@
 mod mcp;
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Utc};
 use clap::{Parser, Subcommand};
 use pasta_assistant::{
@@ -197,6 +197,29 @@ enum FileCommand {
 }
 #[derive(Subcommand)]
 enum LabelCommand {
+    /// Batch backfill over retained mail with no `JDex/` label or pending action. Without
+    /// `--batch`, starts a batch of candidates for an agent to classify. With `--batch`,
+    /// reads a JSON array of `LabelRequest` from stdin and previews each as a proposal in
+    /// that batch; unclassified candidates get no label and are listed for review.
+    Backfill {
+        #[arg(long, default_value = "2y")]
+        since: String,
+        #[arg(long, default_value_t = 20)]
+        batch_size: usize,
+        #[arg(long)]
+        evidence_dir: PathBuf,
+        #[arg(long, requires = "registry")]
+        batch: Option<String>,
+        #[arg(long)]
+        registry: Option<PathBuf>,
+    },
+    /// Operator approval of a reviewed batch's exact batch digest (not exposed through MCP).
+    /// Approves every open proposal; each action still checks its own digest.
+    ApproveBatch {
+        id: String,
+        #[arg(long)]
+        digest: String,
+    },
     /// Preview a `LabelRequest` JSON from stdin; no Gmail writes.
     Preview {
         #[arg(long)]
@@ -308,9 +331,70 @@ fn registry_command(store: &mut Store, command: RegistryCommand) -> Result<serde
         RegistryCommand::List { limit } => serde_json::to_value(store.jd_proposals(limit)?)?,
     })
 }
+async fn batch_label_command(
+    store: &mut Store,
+    command: LabelCommand,
+) -> Result<serde_json::Value> {
+    Ok(match command {
+        LabelCommand::Backfill {
+            since,
+            batch_size,
+            evidence_dir,
+            batch,
+            registry,
+        } => match batch {
+            None => {
+                let batch = store
+                    .backfill_gmail_labels(&evidence_dir, &since, batch_size, &Gog::default())
+                    .await?;
+                if !batch.skipped.is_empty() {
+                    eprintln!(
+                        "warning: {} retained message(s) skipped and left unlabelled; see `skipped` for each reason",
+                        batch.skipped.len()
+                    );
+                }
+                serde_json::to_value(batch)?
+            }
+            Some(id) => {
+                let registry = registry.context("--batch requires --registry")?;
+                let mut input = String::new();
+                std::io::stdin()
+                    .take(1024 * 1024 + 1)
+                    .read_to_string(&mut input)?;
+                if input.len() > 1024 * 1024 {
+                    bail!("classification batch exceeds 1 MiB");
+                }
+                let requests: Vec<LabelRequest> = serde_json::from_str(&input)?;
+                serde_json::to_value(
+                    store
+                        .attach_gmail_label_proposals(
+                            &id,
+                            &LabelContext {
+                                registry,
+                                evidence_dir,
+                            },
+                            &requests,
+                            &Gog::default(),
+                        )
+                        .await?,
+                )?
+            }
+        },
+        LabelCommand::ApproveBatch { id, digest } => {
+            serde_json::to_value(store.approve_gmail_label_batch(&id, &digest)?)?
+        }
+        _ => unreachable!("dispatched by label_command"),
+    })
+}
 async fn label_command(store: &mut Store, command: LabelCommand) -> Result<serde_json::Value> {
     if let LabelCommand::List { limit } = &command {
         return Ok(serde_json::to_value(store.gmail_label_actions(*limit)?)?);
+    }
+    if matches!(
+        command,
+        LabelCommand::Backfill { .. } | LabelCommand::ApproveBatch { .. }
+    ) {
+        return batch_label_command(store, command).await;
     }
     let provider = Gog::default();
     let action = match command {
@@ -357,7 +441,9 @@ async fn label_command(store: &mut Store, command: LabelCommand) -> Result<serde
         LabelCommand::Reconcile { id } => store.reconcile_gmail_label(&id, &provider).await?,
         LabelCommand::Show { id } => store.gmail_label_action(&id)?,
         LabelCommand::Reject { id } => store.reject_gmail_label(&id)?,
-        LabelCommand::List { .. } => unreachable!(),
+        LabelCommand::List { .. }
+        | LabelCommand::Backfill { .. }
+        | LabelCommand::ApproveBatch { .. } => unreachable!(),
     };
     Ok(serde_json::to_value(action)?)
 }
