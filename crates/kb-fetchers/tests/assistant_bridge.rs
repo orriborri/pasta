@@ -1,3 +1,4 @@
+use kb_core::Source;
 use kb_fetchers::assistant::AssistantFetcher;
 use pasta_assistant::Store;
 
@@ -35,6 +36,8 @@ fn restart_preserves_original_versions_and_collision_free_logical_identity() {
         .unwrap();
     assert_eq!(original.content, "Call electrician");
     assert_eq!(original.url, format!("assistant:evidence:{first}"));
+    assert_eq!(original.source, Source::Assistant);
+    assert!(records.iter().all(|r| r.source == Source::Assistant));
     assert_eq!(
         records
             .iter()

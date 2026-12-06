@@ -122,7 +122,7 @@ impl ParquetStore {
 
     fn records_to_batch(records: &[&Record], schema: &Schema) -> Result<RecordBatch> {
         let ids: Vec<&str> = records.iter().map(|r| r.id.as_str()).collect();
-        let sources: Vec<&str> = records.iter().map(|r| source_str(r)).collect();
+        let sources: Vec<&str> = records.iter().map(|r| r.source.as_tag()).collect();
         let kinds: Vec<&str> = records.iter().map(|r| r.kind.as_tag()).collect();
         let titles: Vec<&str> = records.iter().map(|r| r.title.as_str()).collect();
         let contents: Vec<&str> = records.iter().map(|r| r.content.as_str()).collect();
@@ -411,20 +411,6 @@ fn ingested_at(path: &Path) -> DateTime<Utc> {
         .unwrap_or(DateTime::<Utc>::UNIX_EPOCH)
 }
 
-const fn source_str(r: &Record) -> &'static str {
-    match r.source {
-        kb_core::Source::Slack => "slack",
-        kb_core::Source::Gmail => "gmail",
-        kb_core::Source::Linear => "linear",
-        kb_core::Source::GitLab => "gitlab",
-        kb_core::Source::Git => "git",
-        kb_core::Source::Gdocs => "gdocs",
-        kb_core::Source::Calendar => "calendar",
-        kb_core::Source::Files => "files",
-        kb_core::Source::Vault => "vault",
-    }
-}
-
 fn walkdir(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     if !dir.exists() {
@@ -496,9 +482,10 @@ fn batch_to_records(batch: &RecordBatch) -> Vec<Record> {
         .map(|i| {
             let s =
                 |arr: Option<&StringArray>| arr.map(|a| a.value(i).to_string()).unwrap_or_default();
+            let url = s(urls);
             Record {
                 id: ids.value(i).to_string(),
-                source: parse_source(sources.map_or("slack", |a| a.value(i))),
+                source: parse_source(sources.map_or("slack", |a| a.value(i)), &url),
                 kind: parse_kind(kinds.map_or("message", |a| a.value(i))),
                 title: s(titles),
                 content: s(contents),
@@ -506,7 +493,7 @@ fn batch_to_records(batch: &RecordBatch) -> Vec<Record> {
                 participants: parse_list(&s(participants)),
                 created_at: parse_dt(&s(created_ats)),
                 updated_at: parse_dt(&s(updated_ats)),
-                url: s(urls),
+                url,
                 thread_id: s(thread_ids),
                 entities: parse_list(&s(entities)),
                 tags: parse_list(&s(tags)),
@@ -515,17 +502,18 @@ fn batch_to_records(batch: &RecordBatch) -> Vec<Record> {
         .collect()
 }
 
-fn parse_source(s: &str) -> Source {
-    match s {
-        "slack" => Source::Slack,
-        "gmail" => Source::Gmail,
-        "linear" => Source::Linear,
-        "gitlab" => Source::GitLab,
-        "git" => Source::Git,
-        "gdocs" => Source::Gdocs,
-        "calendar" => Source::Calendar,
-        "files" => Source::Files,
-        _ => Source::Vault,
+/// URL prefix of assistant captures, as stored before `Source::Assistant`.
+const LEGACY_ASSISTANT_URL_PREFIX: &str = "assistant:evidence:";
+
+/// The source of a stored record. Batches written before `Source::Assistant`
+/// tagged assistant captures `vault` with an `assistant:evidence:` URL; they
+/// read back as assistant captures, so they need no rewrite. An unknown tag
+/// reads back as `Vault`, so a new source must be listed in `SOURCE_TAGS`.
+fn parse_source(tag: &str, url: &str) -> Source {
+    match Source::from_tag(tag) {
+        Some(Source::Vault) if url.starts_with(LEGACY_ASSISTANT_URL_PREFIX) => Source::Assistant,
+        Some(source) => source,
+        None => Source::Vault,
     }
 }
 
@@ -611,14 +599,67 @@ mod tests {
             tags: vec![],
         };
 
-        assert_eq!(source_str(&record), "gitlab");
-        assert_eq!(parse_source(source_str(&record)), Source::GitLab);
+        assert_eq!(record.source.as_tag(), "gitlab");
+        assert_eq!(parse_source(record.source.as_tag(), ""), Source::GitLab);
     }
 
     /// An unknown source tag reads back as `Vault`, so a new source must be listed here.
     #[test]
     fn files_source_string_round_trips() {
         assert_eq!(Source::Files.to_string(), "files");
-        assert_eq!(parse_source("files"), Source::Files);
+        assert_eq!(parse_source("files", ""), Source::Files);
+    }
+
+    /// Batch written by the release before `Source::Assistant`: one assistant
+    /// capture (`vault-assistant-7`, Vault source, `assistant:evidence:` URL)
+    /// and one vault note. Regenerate only with the code that wrote the old tags.
+    const LEGACY_VAULT_CAPTURES: &[u8] =
+        include_bytes!("../fixtures/legacy-vault-captures.parquet");
+
+    #[test]
+    fn legacy_vault_captures_read_back_as_assistant_and_notes_stay_vault() {
+        let dir = std::env::temp_dir().join(format!("legacy-captures-{}", std::process::id()));
+        let raw = dir.join("raw/vault/2026-03");
+        fs::create_dir_all(&raw).unwrap();
+        fs::write(
+            raw.join("20260301120000000000000-legacy-0.parquet"),
+            LEGACY_VAULT_CAPTURES,
+        )
+        .unwrap();
+        let store = ParquetStore::new(&KbConfig {
+            data_dir: dir.clone(),
+        });
+
+        let current = store.snapshot().unwrap().current(None, None);
+        let capture = current
+            .iter()
+            .find(|r| r.id == "vault-assistant-7")
+            .unwrap();
+        let note = current
+            .iter()
+            .find(|r| r.id == "vault-notes-plan-md")
+            .unwrap();
+        let assistant = store.snapshot().unwrap().current(None, Some("assistant"));
+        let vault = store.snapshot().unwrap().current(None, Some("vault"));
+        let _ = fs::remove_dir_all(&dir);
+
+        assert_eq!(capture.source, Source::Assistant);
+        assert_eq!(capture.url, "assistant:evidence:7");
+        assert_eq!(capture.content, "Call the electrician");
+        assert_eq!(note.source, Source::Vault);
+        assert_eq!(
+            assistant.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            ["vault-assistant-7"]
+        );
+        assert_eq!(
+            vault.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            ["vault-notes-plan-md"]
+        );
+    }
+
+    #[test]
+    fn assistant_source_string_round_trips() {
+        assert_eq!(Source::Assistant.to_string(), "assistant");
+        assert_eq!(parse_source("assistant", ""), Source::Assistant);
     }
 }

@@ -203,10 +203,10 @@ async fn index_with_vault_writes(
         .await
 }
 
-/// A vault note whose file has been deleted. Only records whose URL is a file
-/// under the vault root count: assistant captures are also `Source::Vault` but
-/// have no file. Nothing is retired while the vault root is missing (for
-/// example an unmounted drive), or when the file's existence cannot be checked.
+/// A vault note whose file has been deleted. Only `Source::Vault` records whose
+/// URL is a file under the vault root count. Nothing is retired while the vault
+/// root is missing (for example an unmounted drive), or when the file's
+/// existence cannot be checked.
 fn is_removed_vault_note(record: &Record, mounted_vault_root: Option<&Path>) -> bool {
     let Some(root) = mounted_vault_root else {
         return false;
@@ -593,11 +593,10 @@ mod tests {
             &vault_record(&present.to_string_lossy()),
             root
         ));
-        // Assistant captures are Source::Vault but have no file.
-        assert!(!is_removed_vault_note(
-            &vault_record("assistant:evidence:42"),
-            root
-        ));
+        // Assistant captures are not vault notes, so they are never retired.
+        let mut capture = vault_record("assistant:evidence:42");
+        capture.source = Source::Assistant;
+        assert!(!is_removed_vault_note(&capture, root));
         // A file outside the configured vault is not this vault's to retire.
         assert!(!is_removed_vault_note(
             &vault_record("/elsewhere/missing.md"),
