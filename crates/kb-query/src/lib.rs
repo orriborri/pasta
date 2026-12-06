@@ -157,16 +157,30 @@ const SEARCH_POOL_FACTOR: usize = 4;
 /// Most candidates one search will fetch from the indexes.
 const SEARCH_POOL_MAX: usize = 4096;
 
+/// The hits of one [`search`], and whether the search ran degraded.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SearchOutcome {
+    /// Matching hits, best first, at most `limit`.
+    pub hits: Vec<SearchHit>,
+    /// Set when the vector half of the search failed (for example the embedder
+    /// is not running) and the hits come from full-text search alone. Says
+    /// what failed.
+    pub degraded: Option<String>,
+}
+
 /// Hybrid search with filters applied before the limit.
 ///
 /// The indexes are queried for a pool of candidates, which is filtered and cut
 /// to `limit`. When too few candidates match, a larger pool is fetched, up to
 /// [`SEARCH_POOL_MAX`]. An empty query, or a query beyond that bound, can return
-/// fewer than `limit` hits.
+/// fewer than `limit` hits. The query is embedded once, whatever the pool.
+///
+/// If the query cannot be embedded or the vector index cannot be searched, the
+/// search falls back to full-text only and says so in
+/// [`SearchOutcome::degraded`]; it never drops the vector half silently.
 ///
 /// # Errors
-/// Returns an error if the query cannot be embedded (for example, the embedder
-/// is not ready), the vector index cannot be searched, or the filters need
+/// Returns an error if the text index cannot be searched, or the filters need
 /// records that cannot be read from Parquet.
 pub async fn search(
     config: &KbConfig,
@@ -174,49 +188,89 @@ pub async fn search(
     query: &str,
     filter: &SearchFilter,
     limit: usize,
-) -> Result<Vec<SearchHit>> {
+) -> Result<SearchOutcome> {
+    let mut outcome = SearchOutcome {
+        hits: Vec::new(),
+        degraded: None,
+    };
     if limit == 0 {
-        return Ok(Vec::new());
+        return Ok(outcome);
     }
+    let mut query_vector = match embedder.embed(query).await {
+        Ok(v) => Some(v),
+        Err(e) => {
+            outcome.degraded = Some(degraded_reason(&e.context("embed query")));
+            None
+        }
+    };
+    let mut records = None;
     let mut pool = limit
         .saturating_mul(SEARCH_POOL_FACTOR)
         .min(SEARCH_POOL_MAX);
     loop {
-        let candidates =
-            kb_storage::hybrid_search(config, Arc::clone(&embedder), query, pool).await?;
+        let candidates = if let Some(qv) = query_vector.clone() {
+            match kb_storage::hybrid_search_by_vector(
+                config,
+                Arc::clone(&embedder),
+                query,
+                qv,
+                pool,
+            )
+            .await
+            {
+                Ok(c) => c,
+                Err(e) => {
+                    outcome.degraded = Some(degraded_reason(&e));
+                    query_vector = None;
+                    continue;
+                }
+            }
+        } else {
+            kb_storage::text_search(config, query, pool)?
+        };
         // Fewer candidates than asked for means the indexes have no more to give.
         let exhausted = candidates.len() < pool;
-        let mut hits = filter_hits(config, candidates, filter)?;
+        let mut hits = filter_hits(config, &mut records, candidates, filter)?;
         if hits.len() >= limit || exhausted || pool >= SEARCH_POOL_MAX {
             hits.truncate(limit);
-            return Ok(hits);
+            outcome.hits = hits;
+            return Ok(outcome);
         }
         pool = (pool * 2).min(SEARCH_POOL_MAX);
     }
 }
 
-/// Keep the candidates that match `filter`, in rank order.
+/// Describe a failed vector search for [`SearchOutcome::degraded`].
+fn degraded_reason(e: &anyhow::Error) -> String {
+    format!("semantic search unavailable, results are full-text only: {e:#}")
+}
+
+/// Keep the candidates that match `filter`, in rank order. `records` caches
+/// the Parquet records across calls, read on first need.
 fn filter_hits(
     config: &KbConfig,
+    records: &mut Option<std::collections::HashMap<String, Record>>,
     candidates: Vec<kb_storage::SearchResult>,
     filter: &SearchFilter,
 ) -> Result<Vec<SearchHit>> {
-    use std::collections::HashMap;
-
     let needs_record = filter.created_after.is_some()
         || filter.created_before.is_some()
         || filter.participant.is_some();
     // Only the date and participant filters read the record; the index already
     // carries the source. A candidate with no record in Parquet fails them.
-    let records: HashMap<String, Record> = if needs_record {
-        let ids: Vec<&str> = candidates.iter().map(|c| c.id.as_str()).collect();
-        ParquetStore::new(config)
-            .get_by_ids(&ids)?
-            .into_iter()
-            .map(|r| (r.id.clone(), r))
-            .collect()
+    let records = if needs_record {
+        if records.is_none() {
+            *records = Some(
+                ParquetStore::new(config)
+                    .read_latest()?
+                    .into_iter()
+                    .map(|r| (r.id.clone(), r))
+                    .collect(),
+            );
+        }
+        records.as_ref()
     } else {
-        HashMap::new()
+        None
     };
 
     Ok(candidates
@@ -224,10 +278,7 @@ fn filter_hits(
         .filter(|c| filter.source.as_deref().is_none_or(|s| c.source == s))
         .filter(|c| !c.content.trim().is_empty())
         .filter(|c| {
-            !needs_record
-                || records
-                    .get(&c.id)
-                    .is_some_and(|r| record_matches(r, filter))
+            records.is_none_or(|rs| rs.get(&c.id).is_some_and(|r| record_matches(r, filter)))
         })
         .map(|c| {
             let snippet: String = c.content.chars().take(400).collect();

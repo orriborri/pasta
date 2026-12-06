@@ -14,14 +14,15 @@ How an agent implements one GitHub ticket in this repo.
 - Test while you work with workspace-level commands, filtered by test name: `cargo test --workspace <name-filter>`. They reuse the shared build cache. `-p <crate>` can resolve different features and rebuild lancedb from scratch, which takes several minutes. Give any cargo command a 10-minute timeout. While iterating on lints, `cargo clippy -p <crate> --no-deps --all-targets -- -D warnings` checks only that crate. Package names come from each crate's `Cargo.toml` (`crates/assistant` is `pasta-assistant`, `crates/backend` is `pasta-backend`, etc.).
 - `pasta-backend`, `kb-cli` and `kb-mcp` are binaries, so integration tests in their `tests/` folder can't call internal functions. Put tests for those crates in a `#[cfg(test)]` module next to the code.
 - Before committing, run what CI runs: `cargo fmt --all -- --check` (fix with `cargo fmt --all`), `cargo build --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace` (run it as the off-real-data check below). All are green on `main`, so any failure is yours to fix. Lints are clippy `pedantic` and `nursery` at warn, so `-D warnings` makes every one of them fatal. For changes to `crates/assistant`, `crates/kb-fetchers`, `crates/common` or the root `Cargo.toml`/`Cargo.lock`, also run what the `Assistant tools` workflow runs: `cargo fmt -p pasta-assistant -- --check`, `cargo test --locked -p pasta-assistant -p kb-fetchers` and `cargo clippy --locked -p pasta-assistant -p kb-fetchers --all-targets -- -D warnings`.
-- CI runs the tests with `HOME` pointed at an empty directory and fails if any test touches Pasta's config or data there (`CODING_STANDARDS.md`: tests stay off real data). Run the same thing (needs `strace`):
+- CI runs the tests with `HOME` pointed at an empty directory and fails if any test touches Pasta's config or data there (`CODING_STANDARDS.md`: tests stay off real data). Run the same thing (needs `strace`; the trace goes to `$TMPDIR`, or `/tmp` when it is unset):
 
   ```sh
   export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
   cargo test --workspace --no-run
   test_home="$(mktemp -d)"
-  HOME="$test_home" strace -f -qq -e trace=%file -o /tmp/test-files.strace cargo test --workspace
-  grep -E "\"$test_home/(\.pasta|\.kb|\.kiro|\.config/openai|Obsidian)(/|\")" /tmp/test-files.strace && echo "a test touched real config or data"
+  trace="${TMPDIR:-/tmp}/test-files.strace"
+  HOME="$test_home" strace -f -qq -e trace=%file -o "$trace" cargo test --workspace
+  grep -E "\"$test_home/(\.pasta|\.kb|\.kiro|\.config/openai|Obsidian)(/|\")" "$trace" && echo "a test touched real config or data"
   ```
 
   Any line `grep` prints is a test reading or writing the user's config or data; give that test a temporary config with `pasta_common::test_util::use_temp_config()` (feature `test-util`) or a temp directory.

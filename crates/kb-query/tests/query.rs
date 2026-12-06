@@ -369,7 +369,7 @@ async fn search_finds_record_offline_with_fake_embedder() {
         .await
         .unwrap();
 
-    let hits = kb_query::search(
+    let outcome = kb_query::search(
         &temp.config,
         embedder,
         "quarterly budget review",
@@ -378,7 +378,11 @@ async fn search_finds_record_offline_with_fake_embedder() {
     )
     .await
     .unwrap();
-    assert_eq!(hits.first().map(|h| h.record_id.as_str()), Some("r1"));
+    assert_eq!(outcome.degraded, None, "a working embedder is not degraded");
+    assert_eq!(
+        outcome.hits.first().map(|h| h.record_id.as_str()),
+        Some("r1")
+    );
 }
 
 /// Embed and index `(id, content, source)` rows in the vector store.
@@ -434,13 +438,14 @@ async fn source_filtered_search_returns_limit_hits_of_that_source() {
     };
     let hits = kb_query::search(&temp.config, embedder, "budget", &filter, 3)
         .await
-        .unwrap();
+        .unwrap()
+        .hits;
     assert_eq!(hits.len(), 3, "limit hits of the source come back");
     assert!(hits.iter().all(|h| h.source == "slack"));
 }
 
 #[tokio::test]
-async fn search_reports_vector_failure_as_an_error() {
+async fn search_falls_back_to_full_text_with_a_degraded_flag_when_vector_search_fails() {
     let temp = TempConfig::new();
     let indexed = Arc::new(Embedder::fake(16));
     index_vectors(
@@ -453,19 +458,31 @@ async fn search_reports_vector_failure_as_an_error() {
         )],
     )
     .await;
+    let mut record = rec("r1", Source::Vault, Kind::Doc, at(2026, 1, 1));
+    record.content = "quarterly budget review".into();
+    kb_storage::TextIndex::open(&temp.config)
+        .unwrap()
+        .upsert(&[record])
+        .unwrap();
 
     // An embedder whose vectors do not match the index cannot run the vector
-    // half of the search. That must surface as an error, not text-only results.
+    // half of the search. The full-text hits still come back, flagged.
     let mismatched = Arc::new(Embedder::fake(8));
-    let result = kb_query::search(
+    let outcome = kb_query::search(
         &temp.config,
         mismatched,
         "quarterly budget review",
         &kb_query::SearchFilter::default(),
         5,
     )
-    .await;
-    assert!(result.is_err(), "a failed vector search is not swallowed");
+    .await
+    .unwrap();
+    assert!(
+        outcome.degraded.is_some(),
+        "a failed vector search is flagged, not swallowed"
+    );
+    let ids: Vec<&str> = outcome.hits.iter().map(|h| h.record_id.as_str()).collect();
+    assert_eq!(ids, vec!["r1"], "full-text hits still come back");
 }
 
 #[tokio::test]
@@ -480,7 +497,8 @@ async fn search_on_an_empty_index_returns_no_hits() {
         5,
     )
     .await
-    .unwrap();
+    .unwrap()
+    .hits;
     assert!(hits.is_empty());
 }
 
@@ -518,7 +536,8 @@ async fn participant_filter_applies_before_the_limit() {
     };
     let hits = kb_query::search(&temp.config, embedder, "budget", &filter, 1)
         .await
-        .unwrap();
+        .unwrap()
+        .hits;
     let ids: Vec<&str> = hits.iter().map(|h| h.record_id.as_str()).collect();
     assert_eq!(ids, vec!["alice-1"]);
 }
@@ -555,7 +574,8 @@ async fn date_filter_applies_before_the_limit() {
     };
     let hits = kb_query::search(&temp.config, embedder, "budget", &filter, 2)
         .await
-        .unwrap();
+        .unwrap()
+        .hits;
     let ids: Vec<&str> = hits.iter().map(|h| h.record_id.as_str()).collect();
     assert_eq!(ids, vec!["june-1"]);
 }

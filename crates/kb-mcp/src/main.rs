@@ -76,6 +76,10 @@ struct IndexSyncResponse {
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
 struct SearchResponse {
     hits: Vec<SearchHit>,
+    /// Present only when semantic search failed (for example the embedding
+    /// service is down) and the hits come from full-text search alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    degraded: Option<String>,
 }
 
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
@@ -140,7 +144,7 @@ impl KbServer {
     }
 
     #[tool(
-        description = "Search the knowledge base using hybrid search (semantic + full-text). Returns structured hits, each with record_id, source, title, snippet, url, timestamp, and score."
+        description = "Search the knowledge base using hybrid search (semantic + full-text). Returns structured hits, each with record_id, source, title, snippet, url, timestamp, and score. If semantic search is unavailable, the hits are full-text only and a `degraded` field says why."
     )]
     async fn search_knowledge(
         &self,
@@ -152,7 +156,7 @@ impl KbServer {
             source: p.source,
             ..SearchFilter::default()
         };
-        let hits = kb_query::search(
+        let outcome = kb_query::search(
             &config,
             Arc::clone(&self.embedder),
             &p.query,
@@ -161,7 +165,10 @@ impl KbServer {
         )
         .await
         .map_err(|e| query_err(&e))?;
-        Ok(Json(SearchResponse { hits }))
+        Ok(Json(SearchResponse {
+            hits: outcome.hits,
+            degraded: outcome.degraded,
+        }))
     }
 
     #[tool(

@@ -4,27 +4,36 @@
 
 Apply source, participant, and date filters around the knowledge-base hybrid
 search so requested result counts are honored, through a single search entry
-point (`crates/backend/src/kb_search.rs`).
+point (`kb_query::search`).
 
 ## Requirements
 
-### Requirement: Over-fetch then filter to honor the limit
-`hybrid_search` takes no filter arguments, so the system SHALL over-fetch and
-then apply source, participant, and date filters in
-`crates/backend/src/kb_search.rs`, taking up to `limit` results after filtering.
+### Requirement: Filter before the limit
+`hybrid_search` takes no filter arguments, so `kb_query::search` SHALL fetch a
+pool of candidates, apply source, participant, and date filters, and grow the
+pool until `limit` hits match, the indexes run out, or the pool cap is reached.
 
 #### Scenario: Search with source filter and limit of 10
 - **WHEN** a user searches with `source=slack` and `limit=10`
-- **THEN** `kb_search` over-fetches (limit × 3), filters to `source=slack`, and returns up to 10 matching results
+- **THEN** `kb_query::search` returns up to 10 Slack hits, even when higher-ranked hits from other sources fill the first pool
 
 #### Scenario: Search with after-date filter
-- **WHEN** a user searches with `after=2026-01-01` and `limit=5`
-- **THEN** results are filtered to dates on or after 2026-01-01 before taking up to 5
+- **WHEN** a user searches with `created_after=2026-01-01` and `limit=5`
+- **THEN** results are filtered to records created on or after 2026-01-01 before taking up to 5
+
+### Requirement: Vector failure is flagged, never silent
+When the query cannot be embedded or the vector index cannot be searched, the
+system SHALL return full-text hits with a `degraded` reason saying what failed.
+
+#### Scenario: Embedding service is down
+- **WHEN** an agent calls `search_knowledge` while the embedder is unreachable
+- **THEN** the response holds full-text hits and a `degraded` field naming the failure
 
 ### Requirement: Single search entry point
-The system SHALL expose one search entry point (`kb_search::search`) used by the
-daemon. There is no separate MCP search path in this workspace.
+The system SHALL expose one search entry point (`kb_query::search`). The MCP
+`search_knowledge` tool and `kb search` use it. The daemon's
+`crates/backend/src/kb_search.rs` and `kb serve`'s `/search` move onto it in #16.
 
-#### Scenario: Backend search goes through the single path
-- **WHEN** a query with filters is executed via `Command::Search`
-- **THEN** it is served by `kb_search::search` using the over-fetch-then-filter approach
+#### Scenario: MCP search goes through the single path
+- **WHEN** an agent calls `search_knowledge` with a source filter
+- **THEN** it is served by `kb_query::search`

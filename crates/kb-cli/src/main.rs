@@ -169,7 +169,7 @@ async fn cmd_sync(source_filter: Option<&str>) -> Result<()> {
 
 async fn cmd_search(config: &KbConfig, query: &str, limit: usize) -> Result<()> {
     let embedder = Arc::new(Embedder::init().await?);
-    let results = kb_query::search(
+    let outcome = kb_query::search(
         config,
         embedder,
         query,
@@ -177,6 +177,10 @@ async fn cmd_search(config: &KbConfig, query: &str, limit: usize) -> Result<()> 
         limit,
     )
     .await?;
+    if let Some(reason) = &outcome.degraded {
+        eprintln!("warning: {reason}");
+    }
+    let results = outcome.hits;
 
     if results.is_empty() {
         println!("No results found.");
