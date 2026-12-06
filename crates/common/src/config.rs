@@ -49,8 +49,13 @@ pub fn init() -> Option<String> {
     }
 }
 
+/// The config file Pasta reads: `$PASTA_CONFIG` when set and non-empty,
+/// otherwise `~/.pasta/config.toml`.
 pub fn config_path() -> PathBuf {
-    dirs::home_dir().unwrap().join(".pasta/config.toml")
+    match std::env::var_os("PASTA_CONFIG") {
+        Some(path) if !path.is_empty() => PathBuf::from(path),
+        _ => dirs::home_dir().unwrap().join(".pasta/config.toml"),
+    }
 }
 
 /// Resolve the kb-engine data dir from pasta config (`[kb] data_dir`).

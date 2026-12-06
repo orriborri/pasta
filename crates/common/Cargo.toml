@@ -3,6 +3,10 @@ name = "pasta-common"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+# Exposes `test_util::use_temp_config` to other crates' tests.
+test-util = []
+
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }

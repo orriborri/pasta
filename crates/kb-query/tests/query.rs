@@ -297,6 +297,8 @@ fn assistant_capture_restart_import_retrieve_and_search_preserves_versions() {
 #[tokio::test]
 async fn gmail_attachment_originals_rebuild_search_after_projection_loss() {
     use std::os::unix::fs::PermissionsExt;
+    // The Gmail fetcher reads [gog] config, so keep it off the real config file.
+    pasta_common::test_util::use_temp_config();
     let temp = TempConfig::new();
     let executable = temp.dir.join("gog");
     std::fs::write(&executable, r"#!/usr/bin/env python3

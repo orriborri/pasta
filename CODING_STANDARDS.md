@@ -7,3 +7,5 @@ Judgement calls the reviewer enforces. Mechanical rules live in CI (`cargo fmt`,
 - **Glossary terms in names.** Types, functions and tests use the terms in `GLOSSARY.md` (JD ID, Intake, Evidence, Original), not their `_Avoid_` synonyms.
 - **ADRs are respected.** A change that contradicts `docs/adr/` says so in the PR body and explains why.
 - **Nothing switches off silently.** When a change disables a feature until later work lands, the code logs a warning saying what is off and why, and the PR body lists it.
+- **Secrets never print.** A type holding an API key, token or password implements `Debug` by hand and redacts the secret; it never derives `Debug`.
+- **Tests stay off real data.** Tests use temporary directories and fake or local adapters. They never read the user's config or data directory, and never reach a network service.
