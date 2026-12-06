@@ -46,6 +46,10 @@ impl Store {
             .to_str()
             .context("rclone path is not valid UTF-8")?;
         let program = shell_word(program);
+        // An absolute root keeps every target from reading as a flag (`-x/...`) or as
+        // an rclone remote (`a:b/...`).
+        let nas_root = std::path::absolute(nas_root)
+            .with_context(|| format!("NAS root {}", nas_root.display()))?;
         let mappings = self.approved_mappings()?;
         let mut trees: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut targets = HashSet::new();
@@ -71,7 +75,7 @@ impl Store {
                     request.path
                 );
             }
-            let jd_folder = jd_folder(nas_root, &mapping.plan.target.jd_id)
+            let jd_folder = jd_folder(&nas_root, &mapping.plan.target.jd_id)
                 .with_context(|| format!("mapping {}", mapping.id))?;
             let name = request.path.rsplit('/').next().unwrap_or_default();
             let target = jd_folder.join(name);
@@ -92,8 +96,8 @@ impl Store {
             let target = shell_word(target.to_str().context("NAS path is not valid UTF-8")?);
             let source = shell_word(&format!("{remote}:{}", request.path));
             let mut excludes = String::new();
-            for relative in nested_excludes(self, remote, tree, mapping)? {
-                let pattern = shell_word(&format!("{relative}/**"));
+            for relative in nested_excludes(self, &mappings, mapping)? {
+                let pattern = shell_word(&format!("/{}/**", filter_literal(&relative)));
                 write!(excludes, " --exclude {pattern}")?;
             }
             let download = if drive_remotes.iter().any(|drive| drive == remote) {
@@ -104,10 +108,13 @@ impl Store {
             let jd = &mapping.plan.target.jd_id;
             let id = &mapping.id;
             let path = &request.path;
+            // rclone appends to a log file, so each check starts from an empty log and
+            // `verify` never judges an older run.
             writeln!(
                 script,
                 "\n# mapping {id}: {remote}:{path} -> JD {jd}\n\
                  {program} copy {source} {target}{excludes} --drive-export-formats {EXPORT_FORMATS} --ignore-existing\n\
+                 : > \"$LOG_DIR/{id}.check.log\"\n\
                  {program} check {source} {target}{excludes} --one-way{download} --drive-export-formats {EXPORT_FORMATS} --log-file \"$LOG_DIR/{id}.check.log\""
             )?;
         }
@@ -159,32 +166,48 @@ impl Store {
 
 /// Relative paths of nested folders that another approved mapping owns, so the
 /// parent's copy and check skip them. Only the topmost folder of each such subtree is
-/// listed; `folder_mapping_for` decides who owns each folder.
+/// listed: a nested mapping whose parent folder `folder_mapping_for` resolves to
+/// `mapping` itself.
 fn nested_excludes(
     store: &Store,
-    remote: &str,
-    tree: &[String],
+    mappings: &[FolderMapping],
     mapping: &FolderMapping,
 ) -> Result<Vec<String>> {
+    let remote = &mapping.plan.request.remote;
     let prefix = format!("{}/", mapping.plan.request.path);
     let mut excludes = Vec::new();
-    for folder in tree {
-        let Some(relative) = folder.strip_prefix(&prefix) else {
-            continue;
-        };
-        let Some(owner) = store.folder_mapping_for(remote, folder)? else {
-            continue;
-        };
-        if owner.id == mapping.id {
+    for other in mappings {
+        if other.plan.request.remote != *remote {
             continue;
         }
-        let parent = folder.rsplit_once('/').map_or("", |(parent, _)| parent);
+        let Some(relative) = other.plan.request.path.strip_prefix(&prefix) else {
+            continue;
+        };
+        let parent = other
+            .plan
+            .request
+            .path
+            .rsplit_once('/')
+            .map_or("", |(parent, _)| parent);
         let parent_owner = store.folder_mapping_for(remote, parent)?;
         if parent_owner.is_some_and(|parent_owner| parent_owner.id == mapping.id) {
             excludes.push(relative.to_owned());
         }
     }
     Ok(excludes)
+}
+
+/// A folder path as an rclone filter literal: glob characters are escaped, so a
+/// folder named `[draft]` or `a*b` matches only itself.
+fn filter_literal(path: &str) -> String {
+    let mut literal = String::with_capacity(path.len());
+    for c in path.chars() {
+        if matches!(c, '\\' | '*' | '?' | '[' | ']' | '{' | '}') {
+            literal.push('\\');
+        }
+        literal.push(c);
+    }
+    literal
 }
 
 /// The NAS folder for an `NN.NN` JD ID, found through its area (`NN-NN Label`) and
@@ -275,7 +298,8 @@ fn area_range(name: &str) -> Option<(u32, u32)> {
 }
 
 /// Judge an `rclone check` log: failed on any ERROR line, any nonzero difference
-/// count, or a missing summary; verified only when every summary reports zero.
+/// count, any file whose hash could not be compared, or a missing summary; verified
+/// only when every summary reports zero.
 fn judge_check_log(text: &str) -> std::result::Result<String, String> {
     let mut summarised = false;
     for line in text.lines() {
@@ -283,6 +307,11 @@ fn judge_check_log(text: &str) -> std::result::Result<String, String> {
         let is_error = line.split_whitespace().take(4).any(|word| word == "ERROR");
         if is_error || line.contains("Failed to check") {
             return Err(line.to_owned());
+        }
+        if count_before(line, "hashes could not be checked").is_some_and(|count| count > 0) {
+            return Err(format!(
+                "{line}; content was not compared, so check with --download (name Drive remotes with --drive-remote)"
+            ));
         }
         if let Some(count) = difference_count(line) {
             if count > 0 {
@@ -296,6 +325,12 @@ fn judge_check_log(text: &str) -> std::result::Result<String, String> {
     } else {
         Err("no check summary in log; the check did not finish".into())
     }
+}
+
+/// The N of a `...: N <summary>` line, such as `3 hashes could not be checked`.
+fn count_before(line: &str, summary: &str) -> Option<u64> {
+    let (head, _) = line.split_once(&format!(" {summary}"))?;
+    head.rsplit([' ', ':']).next()?.parse().ok()
 }
 
 /// The N of a `... N differences found` summary line.
