@@ -125,7 +125,7 @@ enum RegistryCommand {
 }
 #[derive(Subcommand)]
 enum FolderCommand {
-    /// Record the folder tree of an rclone remote (`rclone lsjson --dirs-only -R`).
+    /// Record the folder tree and files of an rclone remote (`rclone lsjson -R`).
     Scan {
         #[arg(long)]
         remote: String,

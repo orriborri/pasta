@@ -41,7 +41,7 @@ An approved pairing of a cloud folder with one **JD ID**, so every file in that 
 _Avoid_: rule, route
 
 **File proposal**:
-An approved pairing of one cloud file with a **JD ID** or the **Intake**, for a file whose folder has no whole-folder **Folder mapping**, or is mixed. A file proposal takes precedence over the folder mapping above it.
+An approved pairing of one cloud file with a **JD ID** or the **Intake**, mainly for files in folders with no whole-folder **Folder mapping**, or a mixed one. Where a folder mapping also covers the file, the file proposal takes precedence.
 _Avoid_: file rule, per-file mapping
 
 **Status**:

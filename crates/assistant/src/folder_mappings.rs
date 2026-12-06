@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet},
     path::Path,
 };
 
@@ -85,7 +85,7 @@ pub struct FolderScan {
     pub remote: String,
     pub scanned_at: String,
     pub folder_count: usize,
-    /// Files recorded by this scan: only those outside approved whole-folder mappings.
+    /// Files recorded by this scan: every file the listing names.
     pub file_count: usize,
 }
 
@@ -154,15 +154,16 @@ impl Store {
     }
 
     /// List one remote with `rclone lsjson -R`, recording an immutable snapshot of its
-    /// folders and of the files that no approved whole-folder mapping covers. A failed
-    /// or unstartable listing records nothing.
+    /// folders and files. Every file is recorded, even under an approved whole-folder
+    /// mapping, because a file proposal takes precedence over its folder's mapping and
+    /// folders can be approved after the scan. A failed or unstartable listing records
+    /// nothing.
     /// # Errors
     /// Rejects invalid remote names, failed or timed-out listings, and malformed output.
     pub async fn scan_folders(&mut self, remote: &str, rclone: &Rclone) -> Result<FolderScan> {
         valid_remote(remote)?;
         self.folder_schema()?;
         let listing = parse_lsjson(&rclone.list_tree(remote).await?)?;
-        let files = self.files_to_record(remote, listing.files)?;
         let scanned_at = Utc::now().to_rfc3339();
         let tx = self
             .0
@@ -178,18 +179,24 @@ impl Store {
                 params![id, path],
             )?;
         }
-        for file in &files {
-            tx.execute(
+        {
+            let mut insert = tx.prepare(
                 "INSERT INTO folder_files(scan_id,path,size,modified_at) VALUES (?1,?2,?3,?4)",
-                params![id, file.path, file.size, file.modified_at],
             )?;
+            for file in &listing.files {
+                insert.execute(params![id, file.path, file.size, file.modified_at])?;
+            }
         }
         record_event(
             &tx,
             None,
             Some(id),
             "scan",
-            &format!("{} folders, {} files", listing.folders.len(), files.len()),
+            &format!(
+                "{} folders, {} files",
+                listing.folders.len(),
+                listing.files.len()
+            ),
         )?;
         tx.commit()?;
         Ok(FolderScan {
@@ -197,34 +204,8 @@ impl Store {
             remote: remote.into(),
             scanned_at,
             folder_count: listing.folders.len(),
-            file_count: files.len(),
+            file_count: listing.files.len(),
         })
-    }
-
-    /// The files that a scan of `remote` records: every file except those inside a
-    /// folder that an approved whole-folder mapping covers. Mixed folders keep theirs.
-    fn files_to_record(&self, remote: &str, files: Vec<ListedFile>) -> Result<Vec<ListedFile>> {
-        let mut whole_folder: HashMap<String, bool> = HashMap::new();
-        let mut kept = Vec::new();
-        for file in files {
-            let Some((parent, _)) = file.path.rsplit_once('/') else {
-                kept.push(file);
-                continue;
-            };
-            let covered = if let Some(covered) = whole_folder.get(parent) {
-                *covered
-            } else {
-                let covered = self
-                    .folder_mapping_for(remote, parent)?
-                    .is_some_and(|mapping| mapping.plan.target.is_some());
-                whole_folder.insert(parent.to_owned(), covered);
-                covered
-            };
-            if !covered {
-                kept.push(file);
-            }
-        }
-        Ok(kept)
     }
 
     /// Folder paths from the latest scan of a remote, sorted.

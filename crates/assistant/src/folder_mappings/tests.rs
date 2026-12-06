@@ -857,17 +857,21 @@ fn scanned_paths(store: &Store) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn scan_records_files_only_where_no_approved_folder_mapping_covers_them() {
+async fn scan_records_every_file_even_under_an_approved_folder_mapping() {
     let fixture = Fixture::new();
     let mut store = fixture.store();
+    // A file proposal can override its folder's mapping, so the scan keeps every file.
     approved(&mut store, &fixture, "photos", "Photos", "42.01");
     let scan = store
         .scan_folders("nas", &fixture.tree_rclone())
         .await
         .unwrap();
     assert_eq!(scan.folder_count, 4);
-    assert_eq!(scan.file_count, 1);
-    assert_eq!(scanned_paths(&store), ["Work/notes.gdoc"]);
+    assert_eq!(scan.file_count, 2);
+    assert_eq!(
+        scanned_paths(&store),
+        ["Photos/2019/a.pdf", "Work/notes.gdoc"]
+    );
 }
 
 #[tokio::test]
@@ -889,26 +893,6 @@ async fn scan_keeps_name_size_and_modified_time_of_each_recorded_file() {
     // Google-native files report no size; the record keeps that as unknown.
     assert_eq!(files[1].size, None);
     assert!(store.scanned_files("other").unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn scan_records_every_file_under_a_mixed_folder_mapping() {
-    let fixture = Fixture::new();
-    let mut store = fixture.store();
-    let preview = store
-        .preview_folder_mapping(&fixture.registry, &mixed_request("mixed", "Photos"))
-        .unwrap();
-    store
-        .approve_folder_mapping(&preview.id, &preview.digest)
-        .unwrap();
-    store
-        .scan_folders("nas", &fixture.tree_rclone())
-        .await
-        .unwrap();
-    assert_eq!(
-        scanned_paths(&store),
-        ["Photos/2019/a.pdf", "Work/notes.gdoc"]
-    );
 }
 
 #[test]
@@ -1043,13 +1027,17 @@ async fn low_confidence_files_copy_into_the_intake_folder() {
 async fn a_file_proposal_wins_over_its_folder_mapping() {
     let fixture = Fixture::new();
     let mut store = fixture.store();
-    // Scanned before Photos is mapped, so the file is recorded.
     store
         .scan_folders("nas", &fixture.tree_rclone())
         .await
         .unwrap();
     let nas = nas_with(&fixture, &[JD_PHOTOS, JD_INTAKE]);
     let parent = approved(&mut store, &fixture, "photos", "Photos", "42.01");
+    // A rescan after the folder is approved still records the file.
+    store
+        .scan_folders("nas", &fixture.tree_rclone())
+        .await
+        .unwrap();
     let mut unsure = file_request("unsure", "Photos/2019/a.pdf", None);
     unsure.intake = true;
     let preview = store
@@ -1251,7 +1239,9 @@ async fn plan_script_passes_hostile_file_names_to_rclone_as_literal_words() {
         path = format!("Docs/{nasty}")
     ));
     store.scan_folders("nas", &lsjson).await.unwrap();
-    let nas = nas_with(&fixture, &[JD_TRIPS]);
+    let nas = nas_with(&fixture, &[JD_TRIPS, JD_PHOTOS]);
+    // The folder copy must exclude the file, which its own proposal copies.
+    approved(&mut store, &fixture, "docs", "Docs", "42.01");
     approved_file(
         &mut store,
         &fixture,
@@ -1280,19 +1270,36 @@ async fn plan_script_passes_hostile_file_names_to_rclone_as_literal_words() {
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    assert_eq!(calls.len(), 2, "{script}");
+    assert_eq!(calls.len(), 4, "{script}");
+    // Glob characters and backslashes escaped; the leading slash anchors the name.
+    let literal = "/it's $(touch pwned) `touch pwned` -x \\[a\\]\\*\\?\\{b\\} \\\\ \"q\".pdf";
+    let folder_copy = calls.iter().find(|call| call[0] == "copy").unwrap();
+    assert_eq!(folder_copy[1], "nas:Docs");
+    let exclude = folder_copy
+        .iter()
+        .position(|arg| arg == "--exclude")
+        .unwrap();
+    assert_eq!(folder_copy[exclude + 1], literal);
     let copy = calls.iter().find(|call| call[0] == "copyto").unwrap();
     assert_eq!(copy[1], format!("nas:Docs/{nasty}"));
     assert_eq!(copy[2], nas.join(JD_TRIPS).join(nasty).to_str().unwrap());
-    let check = calls.iter().find(|call| call[0] == "check").unwrap();
+    let check = calls
+        .iter()
+        .find(|call| call[0] == "check" && call.contains(&"--include".to_owned()))
+        .unwrap();
     assert_eq!(check[1], "nas:Docs");
     assert_eq!(check[2], nas.join(JD_TRIPS).to_str().unwrap());
     let include = check.iter().position(|arg| arg == "--include").unwrap();
-    // Glob characters and backslashes escaped; the leading slash anchors the name.
-    assert_eq!(
-        check[include + 1],
-        "/it's $(touch pwned) `touch pwned` -x \\[a\\]\\*\\?\\{b\\} \\\\ \"q\".pdf"
-    );
+    assert_eq!(check[include + 1], literal);
+    let folder_check = calls
+        .iter()
+        .find(|call| call[0] == "check" && call.contains(&"--exclude".to_owned()))
+        .unwrap();
+    let exclude = folder_check
+        .iter()
+        .position(|arg| arg == "--exclude")
+        .unwrap();
+    assert_eq!(folder_check[exclude + 1], literal);
 }
 
 #[test]
