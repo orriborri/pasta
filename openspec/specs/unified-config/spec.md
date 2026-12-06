@@ -21,6 +21,10 @@ The system SHALL load all configuration from `~/.pasta/config.toml` at startup. 
 - **WHEN** `~/.pasta/config.toml` contains invalid TOML
 - **THEN** system logs an error, falls back to defaults, and continues startup
 
+#### Scenario: PASTA_CONFIG overrides the path
+- **WHEN** the `PASTA_CONFIG` environment variable is set to a non-empty path
+- **THEN** that file is used in place of `~/.pasta/config.toml` for every scenario above (an empty value is ignored)
+
 #### Scenario: Custom agent timeout
 - **WHEN** config has `[general] agent_timeout_minutes = 5`
 - **THEN** agents are killed after 5 minutes of runtime
