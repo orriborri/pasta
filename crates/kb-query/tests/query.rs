@@ -268,7 +268,9 @@ fn assistant_capture_restart_import_retrieve_and_search_preserves_versions() {
         .capture("telegram", "owner/chat/message", "Call the plumber instead")
         .unwrap();
     drop(store);
-    let records = kb_fetchers::assistant::fetch(&path).unwrap();
+    let records = kb_fetchers::assistant::AssistantFetcher::new(Some(path))
+        .read_records()
+        .unwrap();
     let parquet = temp.kb.store();
     assert_eq!(parquet.write_changed(&records).unwrap(), records.len());
     assert_eq!(parquet.write_changed(&records).unwrap(), 0);
@@ -314,7 +316,7 @@ else:
         data_dir: temp.dir.join("indexes"),
     };
     let state = kb_core::SyncState::open_staged(&config).unwrap();
-    let records = fetcher.fetch(&state).await.unwrap();
+    let records = fetcher.read_records(&state).await.unwrap();
     assert_eq!(records.len(), 2);
     let attachment = records
         .iter()

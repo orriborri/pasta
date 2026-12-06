@@ -215,7 +215,11 @@ else:
             .state
             .update_window("gmail_forward", "2099/01/01", "2099/01/02")
             .unwrap();
-        let records = harness.fetcher().fetch(&harness.state).await.unwrap();
+        let records = harness
+            .fetcher()
+            .read_records(&harness.state)
+            .await
+            .unwrap();
         assert_eq!(records.len(), 4);
         assert_ne!(records[0].id, records[1].id);
         let calls = harness.calls();
@@ -241,7 +245,11 @@ else:
             "malformed",
         ] {
             let harness = Harness::new(mode);
-            assert!(harness.fetcher().fetch(&harness.state).await.is_err());
+            assert!(harness
+                .fetcher()
+                .read_records(&harness.state)
+                .await
+                .is_err());
             harness.state.commit_windows().unwrap();
             assert!(harness
                 .state
@@ -249,7 +257,12 @@ else:
                 .is_none());
             std::fs::write(harness.directory.join("mode"), "ok").unwrap();
             assert_eq!(
-                harness.fetcher().fetch(&harness.state).await.unwrap().len(),
+                harness
+                    .fetcher()
+                    .read_records(&harness.state)
+                    .await
+                    .unwrap()
+                    .len(),
                 4
             );
         }
@@ -259,10 +272,10 @@ else:
     async fn attachment_retry_and_local_replay_preserve_originals_and_coverage() {
         let harness = Harness::new("fail_attachment");
         let fetcher = harness.fetcher();
-        assert!(fetcher.fetch(&harness.state).await.is_err());
+        assert!(fetcher.read_records(&harness.state).await.is_err());
         assert_eq!(fetcher.retained_records().unwrap().len(), 2);
         std::fs::write(harness.directory.join("mode"), "ok").unwrap();
-        let records = fetcher.fetch(&harness.state).await.unwrap();
+        let records = fetcher.read_records(&harness.state).await.unwrap();
         let restored = fetcher.retained_records().unwrap();
         let mut original_hashes: Vec<_> = records.iter().map(Record::content_hash).collect();
         let mut restored_hashes: Vec<_> = restored.iter().map(Record::content_hash).collect();
@@ -310,7 +323,7 @@ else:
         let harness = Harness::new("empty");
         assert!(harness
             .fetcher()
-            .fetch(&harness.state)
+            .read_records(&harness.state)
             .await
             .unwrap()
             .is_empty());
@@ -321,7 +334,7 @@ else:
             .is_some());
         let mut fetcher = harness.fetcher();
         fetcher.account = Some("auto".into());
-        assert!(fetcher.fetch(&harness.state).await.is_err());
+        assert!(fetcher.read_records(&harness.state).await.is_err());
         assert_eq!(harness.calls().len(), 1);
     }
 }

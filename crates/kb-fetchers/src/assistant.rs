@@ -1,15 +1,48 @@
 //! Import immutable assistant capture versions without modifying the source store.
+use crate::fetcher::{ready_fetch, FetchFuture, Fetcher};
 use anyhow::Result;
 use chrono::{DateTime, Utc};
-use kb_core::{Kind, Record, Source};
+use kb_core::{Kind, Record, Source, SyncState};
 use rusqlite::{Connection, OpenFlags};
 use sha2::{Digest, Sha256};
-use std::{path::Path, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+/// Reads the assistant's evidence store, set by `PASTA_ASSISTANT_DATABASE`.
+pub struct AssistantFetcher {
+    database: Option<PathBuf>,
+}
+
+impl AssistantFetcher {
+    #[must_use]
+    pub const fn new(database: Option<PathBuf>) -> Self {
+        Self { database }
+    }
+
+    /// Read every retained version from the configured store.
+    ///
+    /// # Errors
+    /// Returns an error when no store is configured, so a sync that includes
+    /// the assistant source says it was skipped; and errors for unreadable
+    /// stores, incompatible schema, or malformed timestamps.
+    pub fn read_records(&self) -> Result<Vec<Record>> {
+        let Some(database) = self.database.as_deref() else {
+            anyhow::bail!("PASTA_ASSISTANT_DATABASE is required");
+        };
+        read_database(database)
+    }
+}
+
+impl Fetcher for AssistantFetcher {
+    fn fetch<'a>(&'a self, _state: &'a SyncState) -> FetchFuture<'a> {
+        ready_fetch(self.read_records())
+    }
+}
 
 /// Read every retained version. Missing stores fail without creating an empty database.
-/// # Errors
-/// Returns errors for unreadable stores, incompatible schema, or malformed timestamps.
-pub fn fetch(path: &Path) -> Result<Vec<Record>> {
+fn read_database(path: &Path) -> Result<Vec<Record>> {
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     db.busy_timeout(Duration::from_secs(10))?;
     let mut query = db.prepare(

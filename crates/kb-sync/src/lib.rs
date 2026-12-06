@@ -14,18 +14,32 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tracing::info;
 
-/// Sources that can be synced.
-pub const ALL_SOURCES: &[&str] = &[
-    "slack",
-    "gmail",
-    "linear",
-    "gitlab",
-    "git",
-    "vault",
-    "calendar",
-    "gdocs",
-    "assistant",
-];
+/// The registry of every source, with the lookback used for sources that have no cursor yet.
+fn global_registry(lookback_days: i64) -> SourceRegistry {
+    SourceRegistry::from_config(
+        pasta_common::config::get(),
+        Vault::from_config(),
+        lookback_days,
+    )
+}
+
+/// The sources `kb sync` runs when it is given no sources.
+#[must_use]
+pub fn default_sources() -> Vec<&'static str> {
+    global_registry(30).names(|entry| entry.default)
+}
+
+/// The sources the scheduled fetch cycle runs.
+#[must_use]
+pub fn scheduled_sources() -> Vec<&'static str> {
+    global_registry(1).names(|entry| entry.scheduled)
+}
+
+/// Every registered source name.
+#[must_use]
+pub fn source_names() -> Vec<&'static str> {
+    global_registry(1).names(|_| true)
+}
 
 /// The `.feeds/` directory of `vault`.
 #[must_use]
@@ -68,18 +82,17 @@ pub async fn fetch_with_lookback(sources: &[&str], lookback_days: i64) -> Result
 
 async fn fetch_outcome_with_lookback(sources: &[&str], lookback_days: i64) -> Result<FetchOutcome> {
     let config = pasta_common::config::kb_config();
-    let registry = SourceRegistry::from_config(pasta_common::config::get(), Vault::from_config());
-    fetch_with_registry(&config, &registry, sources, lookback_days).await
+    let registry = global_registry(lookback_days);
+    fetch_with_registry(&config, &registry, sources).await
 }
 
-/// Fetch each named source, committing a source's cursors only when its records
-/// are saved. Registered sources run through their [`Fetcher`]; the others use
-/// the legacy per-source code below.
+/// Fetch each named source through its registry entry, committing a source's
+/// cursors only when its records are saved. Names the registry does not know
+/// are skipped.
 async fn fetch_with_registry(
     config: &KbConfig,
     registry: &SourceRegistry,
     sources: &[&str],
-    lookback_days: i64,
 ) -> Result<FetchOutcome> {
     let parquet = ParquetStore::new(config);
 
@@ -87,19 +100,15 @@ async fn fetch_with_registry(
     let mut successful_sources = Vec::new();
 
     for src in sources {
+        let Some(entry) = registry.get(src) else {
+            continue;
+        };
         // Each source stages its own cursors; failed sources discard them.
         let state = SyncState::open_staged(config)?;
         // Fetch each source independently. A single source failing (e.g. an
         // expired credential) must NOT abort the whole cycle — log it and
         // continue so the remaining sources still produce feeds/records.
-        let result = if let Some(entry) = registry.get(src) {
-            entry.fetcher.fetch(&state).await
-        } else {
-            match fetch_legacy(src, &state, lookback_days).await {
-                Some(result) => result,
-                None => continue,
-            }
-        };
+        let result = entry.fetcher.fetch(&state).await;
         match result {
             Ok(records) => {
                 parquet.write_changed(&records)?;
@@ -120,40 +129,6 @@ async fn fetch_with_registry(
     })
 }
 
-/// Fetch one source that has not moved onto the registry yet. `None` for a name
-/// that no source has.
-async fn fetch_legacy(
-    src: &str,
-    state: &SyncState,
-    lookback_days: i64,
-) -> Option<Result<Vec<Record>>> {
-    Some(match src {
-        "slack" => {
-            kb_fetchers::slack::SlackFetcher::new()
-                .with_lookback_days(lookback_days)
-                .fetch(state)
-                .await
-        }
-        "gmail" => kb_fetchers::gmail::GmailFetcher::new().fetch(state).await,
-        "linear" => kb_fetchers::linear::LinearFetcher::new().fetch(state).await,
-        "gitlab" => kb_fetchers::gitlab::GitLabFetcher::new().fetch(state).await,
-        "calendar" => {
-            let cal_ids = pasta_common::config::get().gog.calendar_ids.clone();
-            kb_fetchers::calendar::CalendarFetcher::new()
-                .with_calendar_ids(cal_ids)
-                .fetch(state)
-                .await
-        }
-        "gmail-evidence" => kb_fetchers::gmail::GmailFetcher::new().retained_records(),
-        "assistant" => std::env::var_os("PASTA_ASSISTANT_DATABASE").map_or_else(
-            || Ok(vec![]),
-            |p| kb_fetchers::assistant::fetch(Path::new(&p)),
-        ),
-        "gdocs" => kb_fetchers::gdocs::GdocsFetcher::new().fetch(state).await,
-        _ => return None,
-    })
-}
-
 /// Index records through the pipeline and store them.
 ///
 /// # Errors
@@ -171,26 +146,14 @@ pub async fn index(records: Vec<Record>, embedder: Arc<Embedder>) -> Result<usiz
 /// # Errors
 /// Returns errors if the configured store or any index cannot be read/written.
 pub async fn sync_assistant_captures(embedder: Arc<Embedder>) -> Result<usize> {
-    let path = std::env::var_os("PASTA_ASSISTANT_DATABASE")
-        .ok_or_else(|| anyhow::anyhow!("PASTA_ASSISTANT_DATABASE is required"))?;
-    index_with_vault_writes(
-        kb_fetchers::assistant::fetch(Path::new(&path))?,
-        false,
-        embedder,
-    )
-    .await
+    run(&["assistant"], embedder).await
 }
 
 /// Rebuild Gmail search projections from verified local originals, without provider calls.
 /// # Errors
 /// Returns errors for missing/corrupt evidence or failed index writes.
 pub async fn sync_gmail_evidence(embedder: Arc<Embedder>) -> Result<usize> {
-    index_with_vault_writes(
-        kb_fetchers::gmail::GmailFetcher::new().retained_records()?,
-        false,
-        embedder,
-    )
-    .await
+    run(&["gmail-evidence"], embedder).await
 }
 
 async fn index_with_vault_writes(
@@ -259,13 +222,27 @@ fn is_removed_vault_note(record: &Record, mounted_vault_root: Option<&Path>) -> 
 /// # Errors
 /// Returns error if fetching or indexing fails.
 pub async fn run(sources: &[&str], embedder: Arc<Embedder>) -> Result<usize> {
-    if sources == ["gmail-evidence"] {
-        return sync_gmail_evidence(embedder).await;
+    let config = pasta_common::config::kb_config();
+    let registry = global_registry(30);
+    let replay_only = !sources.is_empty()
+        && sources
+            .iter()
+            .all(|src| registry.get(src).is_some_and(|entry| entry.replay));
+    if replay_only {
+        // Replays read only what is kept locally: their errors are returned, and
+        // no vault metadata is written.
+        let state = SyncState::open_staged(&config)?;
+        let mut records = Vec::new();
+        for src in sources {
+            if let Some(entry) = registry.get(src) {
+                records.extend(entry.fetcher.fetch(&state).await?);
+            }
+        }
+        return index_with_vault_writes(records, false, embedder).await;
     }
-    if sources == ["assistant"] {
-        return sync_assistant_captures(embedder).await;
-    }
-    let records = fetch_with_lookback(sources, 30).await?;
+    let records = fetch_with_registry(&config, &registry, sources)
+        .await?
+        .records;
     index(records, embedder).await
 }
 
@@ -307,18 +284,9 @@ pub async fn rebuild(scope: RebuildScope, embedder: Arc<Embedder>) -> Result<Reb
         .await
 }
 
-/// Write all `.feeds/` markdown files from fetched records, grouped by source.
-///
-/// # Errors
-/// Returns an error if the feeds directory or a feed file cannot be written.
-pub fn write_feeds(records: &[Record]) -> Result<()> {
-    let sources = ["slack", "gmail", "linear", "gitlab", "calendar"].map(ToString::to_string);
-    write_feeds_for_sources(records, &sources)
-}
-
-/// Write feeds only for sources whose fetch completed successfully. This keeps
-/// a transient source failure from replacing its last good feed with a false
-/// empty snapshot.
+/// Write `.feeds/` markdown for each source with a feed formatter whose fetch
+/// completed. This keeps a transient source failure from replacing its last
+/// good feed with a false empty snapshot.
 ///
 /// # Errors
 /// Returns an error if the feeds directory or a feed file cannot be written.
@@ -327,47 +295,35 @@ pub fn write_feeds_for_sources(records: &[Record], successful_sources: &[String]
     fs::create_dir_all(&feeds_path)?;
     let now = Local::now().format("%Y-%m-%dT%H:%M");
 
-    for source in feed_sources(successful_sources) {
-        let source_records: Vec<&Record> = records.iter().filter(|r| r.source == source).collect();
-        let name = source.to_string();
-        let body = format_feed(&source_records, source);
+    for (name, body) in feed_bodies(&global_registry(1), records, successful_sources) {
         let content = format!("---\nsource: {name}\nfetched: {now}\n---\n\n{body}");
-        let path = feeds_path.join(format!("{name}.md"));
-        fs::write(path, content)?;
+        fs::write(feeds_path.join(format!("{name}.md")), content)?;
     }
     Ok(())
 }
 
-fn feed_sources(successful_sources: &[String]) -> Vec<Source> {
-    [
-        Source::Slack,
-        Source::Gmail,
-        Source::Linear,
-        Source::GitLab,
-        Source::Calendar,
-    ]
-    .into_iter()
-    .filter(|source| {
-        let name = source.to_string();
-        successful_sources
-            .iter()
-            .any(|successful| successful == &name)
-    })
-    .collect()
+/// The `.feeds/` file name and body for each successful source that has a feed
+/// formatter, in registry order.
+fn feed_bodies(
+    registry: &SourceRegistry,
+    records: &[Record],
+    successful_sources: &[String],
+) -> Vec<(&'static str, String)> {
+    registry
+        .feeds()
+        .filter(|entry| successful_sources.iter().any(|name| name == entry.name))
+        .filter_map(|entry| {
+            let formatter = entry.feed?;
+            let source_records: Vec<&Record> = records
+                .iter()
+                .filter(|r| r.source.to_string() == entry.name)
+                .collect();
+            Some((entry.name, formatter(&source_records)))
+        })
+        .collect()
 }
 
-fn format_feed(records: &[&Record], source: Source) -> String {
-    match source {
-        Source::Slack => format_slack_feed(records),
-        Source::Gmail => format_gmail_feed(records),
-        Source::Linear => format_linear_feed(records),
-        Source::GitLab => format_gitlab_feed(records),
-        Source::Calendar => format_calendar_feed(records),
-        _ => String::new(),
-    }
-}
-
-fn format_slack_feed(records: &[&Record]) -> String {
+pub(crate) fn format_slack_feed(records: &[&Record]) -> String {
     let mut body = String::new();
 
     let dms: Vec<&&Record> = records
@@ -431,7 +387,7 @@ fn format_slack_feed(records: &[&Record]) -> String {
     body
 }
 
-fn format_gmail_feed(records: &[&Record]) -> String {
+pub(crate) fn format_gmail_feed(records: &[&Record]) -> String {
     let mut body = String::new();
 
     let actionable: Vec<&&Record> = records
@@ -470,7 +426,7 @@ fn format_gmail_feed(records: &[&Record]) -> String {
     body
 }
 
-fn format_linear_feed(records: &[&Record]) -> String {
+pub(crate) fn format_linear_feed(records: &[&Record]) -> String {
     let mut body = String::new();
 
     body.push_str("## Open Issues\n\n");
@@ -492,7 +448,7 @@ fn format_linear_feed(records: &[&Record]) -> String {
     body
 }
 
-fn format_gitlab_feed(records: &[&Record]) -> String {
+pub(crate) fn format_gitlab_feed(records: &[&Record]) -> String {
     const REVIEW_REQUEST: &str = "category:review-request";
     const AUTHORED: &str = "category:authored";
     const TODO: &str = "category:todo";
@@ -538,7 +494,7 @@ fn format_gitlab_feed(records: &[&Record]) -> String {
     body
 }
 
-fn format_calendar_feed(records: &[&Record]) -> String {
+pub(crate) fn format_calendar_feed(records: &[&Record]) -> String {
     use chrono::{Local, TimeZone};
 
     let mut body = String::new();
@@ -738,15 +694,14 @@ mod tests {
             entities: vec![],
             tags: vec![],
         };
-        SourceEntry {
+        SourceEntry::new(
             name,
-            fetcher: Box::new(FakeFetcher {
+            FakeFetcher {
                 cursor,
                 records: vec![record],
                 fail,
-            }),
-            feed: None,
-        }
+            },
+        )
     }
 
     #[tokio::test]
@@ -761,7 +716,7 @@ mod tests {
             fake_entry("last", "last-cursor", "last-note", false),
         ]);
 
-        let outcome = fetch_with_registry(&config, &registry, &["first", "broken", "last"], 1)
+        let outcome = fetch_with_registry(&config, &registry, &["first", "broken", "last"])
             .await
             .unwrap();
 
@@ -785,13 +740,20 @@ mod tests {
 
     #[test]
     fn failed_source_is_excluded_from_feed_rewrites() {
+        let registry = SourceRegistry::from_config(
+            &pasta_common::config::AppConfig::default(),
+            Vault::new("/unused"),
+            1,
+        );
         let successful = vec!["slack".to_string(), "linear".to_string()];
+        let record = vault_record("https://example.invalid/note");
 
-        let sources = feed_sources(&successful);
+        let feeds: Vec<&str> = feed_bodies(&registry, &[record], &successful)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
 
-        assert!(sources.contains(&Source::Slack));
-        assert!(sources.contains(&Source::Linear));
-        assert!(!sources.contains(&Source::GitLab));
+        assert_eq!(feeds, ["slack", "linear"]);
     }
 
     #[test]

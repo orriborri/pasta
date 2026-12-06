@@ -1,3 +1,4 @@
+use crate::fetcher::{FetchFuture, Fetcher};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use kb_core::{Kind, Record, Source, SyncState};
@@ -17,16 +18,11 @@ pub struct GitLabFetcher {
     binary: String,
 }
 
-impl Default for GitLabFetcher {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl GitLabFetcher {
+    /// A fetcher that runs `glab_binary`, or `glab` on the `PATH` when it is empty.
     #[must_use]
-    pub fn new() -> Self {
-        let configured = pasta_common::config::get().binaries.glab.trim();
+    pub fn new(glab_binary: &str) -> Self {
+        let configured = glab_binary.trim();
         let binary = if configured.is_empty() {
             DEFAULT_GLAB.to_string()
         } else {
@@ -43,7 +39,7 @@ impl GitLabFetcher {
     ///
     /// # Errors
     /// Returns an error if `glab` fails or returns invalid JSON.
-    pub async fn fetch(&self, _state: &SyncState) -> Result<Vec<Record>> {
+    pub async fn read_records(&self, _state: &SyncState) -> Result<Vec<Record>> {
         let user: User = self.api("user", false).await?;
         let review_endpoint = format!(
             "merge_requests?scope=all&state=opened&reviewer_id={}&per_page=100",
@@ -253,6 +249,12 @@ struct Project {
 struct TodoTarget {
     title: Option<String>,
     web_url: Option<String>,
+}
+
+impl Fetcher for GitLabFetcher {
+    fn fetch<'a>(&'a self, state: &'a SyncState) -> FetchFuture<'a> {
+        Box::pin(self.read_records(state))
+    }
 }
 
 #[cfg(test)]

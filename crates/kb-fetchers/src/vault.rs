@@ -24,7 +24,7 @@ impl VaultFetcher {
     ///
     /// # Errors
     /// Returns error if directory reading fails.
-    pub fn fetch(&self) -> Result<Vec<Record>> {
+    pub fn read_records(&self) -> Result<Vec<Record>> {
         let mut records = Vec::new();
 
         // Tasks
@@ -132,7 +132,7 @@ impl VaultFetcher {
 /// The vault has no cursor, so the saved state is unused.
 impl Fetcher for VaultFetcher {
     fn fetch<'a>(&'a self, _state: &'a SyncState) -> FetchFuture<'a> {
-        ready_fetch(Self::fetch(self))
+        ready_fetch(self.read_records())
     }
 }
 
@@ -181,7 +181,7 @@ mod tests {
         let raw = dir.join(MANAGEMENT).join("00.01 Intake/Raw");
         fs::write(raw.join("capture.md"), "A captured thought").unwrap();
 
-        let records = VaultFetcher::new(Vault::new(&dir)).fetch().unwrap();
+        let records = VaultFetcher::new(Vault::new(&dir)).read_records().unwrap();
 
         let captures = records
             .iter()
@@ -198,7 +198,7 @@ mod tests {
         fs::create_dir_all(&area).unwrap();
         fs::write(area.join("session.md"), "A session").unwrap();
 
-        let records = VaultFetcher::new(Vault::new(&dir)).fetch().unwrap();
+        let records = VaultFetcher::new(Vault::new(&dir)).read_records().unwrap();
 
         let titles: Vec<&str> = records.iter().map(|r| r.title.as_str()).collect();
         assert_eq!(titles, ["session"]);
@@ -225,7 +225,7 @@ mod tests {
             )
             .unwrap();
         }
-        let records = VaultFetcher::new(Vault::new(&dir)).fetch().unwrap();
+        let records = VaultFetcher::new(Vault::new(&dir)).read_records().unwrap();
         assert_eq!(records.len(), 2);
         assert!(records.iter().all(|r| r.title == "manual"));
         fs::remove_dir_all(dir).unwrap();
@@ -245,7 +245,7 @@ mod tests {
         fs::write(area.join("_state.md"), "state").unwrap();
         fs::write(area.join("session.md"), "A session").unwrap();
 
-        let records = VaultFetcher::new(Vault::new(&dir)).fetch().unwrap();
+        let records = VaultFetcher::new(Vault::new(&dir)).read_records().unwrap();
         let mut titles: Vec<&str> = records.iter().map(|r| r.title.as_str()).collect();
         titles.sort_unstable();
 
@@ -260,7 +260,7 @@ mod tests {
         fs::create_dir_all(&intake).unwrap();
         fs::write(intake.join("operational.md"), "Operational intake file.").unwrap();
 
-        let records = VaultFetcher::new(Vault::new(&dir)).fetch().unwrap();
+        let records = VaultFetcher::new(Vault::new(&dir)).read_records().unwrap();
 
         assert!(
             records.is_empty(),
@@ -278,7 +278,7 @@ mod tests {
         std::fs::create_dir_all(tasks.join("B")).unwrap();
         std::fs::write(tasks.join("A/Test.md"), "First task").unwrap();
         std::fs::write(tasks.join("B/Test.md"), "Second task").unwrap();
-        let records = VaultFetcher::new(Vault::new(&dir)).fetch().unwrap();
+        let records = VaultFetcher::new(Vault::new(&dir)).read_records().unwrap();
         assert_eq!(records.len(), 2);
         assert_ne!(records[0].id, records[1].id);
         let _ = std::fs::remove_dir_all(dir);
