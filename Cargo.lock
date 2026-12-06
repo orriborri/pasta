@@ -2890,6 +2890,7 @@ dependencies = [
  "lance-arrow",
  "lancedb",
  "parquet",
+ "pasta-common",
  "reqwest",
  "rusqlite",
  "serde",

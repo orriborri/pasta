@@ -50,7 +50,10 @@ fn evidence_round_trip_preserves_full_content_and_comma_containing_metadata() {
     let current = parquet.get_by_ids(&[&original.id]).unwrap();
     assert_eq!(current.len(), 1);
     assert_eq!(current[0].content_hash(), original.content_hash());
-    let prepared = kb_pipeline::prepare_evidence(current, temp.0.data_dir.join("vault"));
+    let prepared = kb_pipeline::prepare_evidence(
+        current,
+        &pasta_common::vault::Vault::new(temp.0.data_dir.join("vault")),
+    );
     assert_eq!(prepared[0].content, original.content);
 }
 

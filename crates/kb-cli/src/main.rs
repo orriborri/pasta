@@ -3,6 +3,7 @@ use axum::{extract::Query, routing::get, Json, Router};
 use clap::{Parser, Subcommand};
 use kb_core::{KbConfig, Record, SyncState};
 use kb_storage::{embedder, hybrid_search, GraphStore, ParquetStore, TextIndex, VectorStore};
+use pasta_common::vault::Vault;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use tracing::info;
@@ -128,9 +129,9 @@ async fn main() -> Result<()> {
             limit,
             json,
         } => cmd_changes(&config, cursor.as_deref(), source.as_deref(), limit, json),
-        Cmd::Reindex => cmd_reindex(&config).await,
-        Cmd::GraphRebuild => cmd_graph_rebuild(&config),
-        Cmd::Reprocess => cmd_reprocess(&config).await,
+        Cmd::Reindex => cmd_reindex(&config, &Vault::from_config()).await,
+        Cmd::GraphRebuild => cmd_graph_rebuild(&config, &Vault::from_config()),
+        Cmd::Reprocess => cmd_reprocess(&config, &Vault::from_config()).await,
         Cmd::Serve { port } => cmd_serve(&config, port).await,
         Cmd::Entity { entity, json } => cmd_entity(&config, &entity, json),
         Cmd::Related {
@@ -200,12 +201,9 @@ async fn embed_and_upsert(vector: &VectorStore, records: &[Record]) -> Result<()
 /// Rebuild the evidence graph (`graph.db`) from records. Derives relations
 /// deterministically and fully rebuilds the derived index. Called by reindex and
 /// reprocess so the graph never diverges from Parquet.
-fn rebuild_graph(config: &KbConfig, records: &[Record]) -> Result<()> {
+fn rebuild_graph(config: &KbConfig, vault: &Vault, records: &[Record]) -> Result<()> {
     kb_storage::remove_graph_db(config)?;
-    let prepared = kb_pipeline::prepare_evidence(
-        records.to_vec(),
-        &pasta_common::config::get().general.vault_path,
-    );
+    let prepared = kb_pipeline::prepare_evidence(records.to_vec(), vault);
     let relations = kb_pipeline::relations_from_records(&prepared);
     let graph = GraphStore::open(config)?;
     graph.rebuild(records, &relations)?;
@@ -301,7 +299,7 @@ fn cmd_changes(
     Ok(())
 }
 
-async fn cmd_reindex(config: &KbConfig) -> Result<()> {
+async fn cmd_reindex(config: &KbConfig, vault: &Vault) -> Result<()> {
     let model = embedder::init().await?;
     info!(?model, "embedder initialized");
 
@@ -319,8 +317,7 @@ async fn cmd_reindex(config: &KbConfig) -> Result<()> {
     }
 
     let text_index = TextIndex::clear(config)?;
-    let records =
-        kb_pipeline::prepare_evidence(records, &pasta_common::config::get().general.vault_path);
+    let records = kb_pipeline::prepare_evidence(records, vault);
     text_index.upsert(&records)?;
     info!("tantivy rebuilt");
 
@@ -332,7 +329,7 @@ async fn cmd_reindex(config: &KbConfig) -> Result<()> {
     embed_and_upsert(&vector, &records).await?;
 
     // Rebuild the evidence graph derived index from the same Parquet records.
-    rebuild_graph(config, &records)?;
+    rebuild_graph(config, vault, &records)?;
 
     println!(
         "✓ Reindexed {} records (model: {})",
@@ -342,7 +339,7 @@ async fn cmd_reindex(config: &KbConfig) -> Result<()> {
     Ok(())
 }
 
-async fn cmd_reprocess(config: &KbConfig) -> Result<()> {
+async fn cmd_reprocess(config: &KbConfig, vault: &Vault) -> Result<()> {
     let model = embedder::init().await?;
     info!(?model, "embedder initialized");
 
@@ -361,8 +358,7 @@ async fn cmd_reprocess(config: &KbConfig) -> Result<()> {
     }
 
     // Keep one complete derived record per evidence ID.
-    let vault_path = &pasta_common::config::get().general.vault_path;
-    let records = kb_pipeline::prepare_evidence(records, vault_path);
+    let records = kb_pipeline::prepare_evidence(records, vault);
 
     // 3. Rebuild Tantivy
     let text_index = TextIndex::clear(config)?;
@@ -378,7 +374,7 @@ async fn cmd_reprocess(config: &KbConfig) -> Result<()> {
     embed_and_upsert(&vector, &records).await?;
 
     // Rebuild the evidence graph derived index from the post-pipeline records.
-    rebuild_graph(config, &records)?;
+    rebuild_graph(config, vault, &records)?;
 
     println!(
         "✓ Reprocessed {} records through pipeline (model: {})",
@@ -537,7 +533,7 @@ fn cmd_timeline(config: &KbConfig, entity: &str, limit: usize, json: bool) -> Re
 /// Rebuild the evidence graph (`graph.db`) from Parquet without touching the
 /// vector/text indexes or re-embedding. The graph is a derived index, so this is
 /// always safe to run.
-fn cmd_graph_rebuild(config: &KbConfig) -> Result<()> {
+fn cmd_graph_rebuild(config: &KbConfig, vault: &Vault) -> Result<()> {
     let parquet = ParquetStore::new(config);
     let records = parquet.read_current()?;
     info!(count = records.len(), "records read from parquet");
@@ -545,7 +541,7 @@ fn cmd_graph_rebuild(config: &KbConfig) -> Result<()> {
         println!("No records in Parquet to build a graph from.");
         return Ok(());
     }
-    rebuild_graph(config, &records)?;
+    rebuild_graph(config, vault, &records)?;
     let graph = GraphStore::open(config)?;
     println!(
         "✓ Rebuilt evidence graph: {} entities, {} relations",

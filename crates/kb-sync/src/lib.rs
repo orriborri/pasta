@@ -187,7 +187,7 @@ async fn index_with_vault_writes(
         })
         .collect();
     let retired_ids: Vec<_> = retired.iter().map(|record| record.id.clone()).collect();
-    let all_records = kb_pipeline::prepare_evidence(current, vault.root());
+    let all_records = kb_pipeline::prepare_evidence(current, &vault);
 
     // Entity management
     let kb_cfg = &pasta_common::config::get().kb;

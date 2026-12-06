@@ -219,22 +219,34 @@ impl Vault {
         files
     }
 
+    /// Print `message` the first time `key` is seen by this vault.
+    fn warn_once(&self, key: &str, message: &str) {
+        let mut warned = self.warned.lock().unwrap();
+        if warned.insert(key.to_string()) {
+            eprintln!("Warning: {message}");
+        }
+    }
+
     /// A root-level folder by name, warning once when it is missing.
     fn named_dir(&self, name: &str) -> PathBuf {
         let path = self.root.join(name);
         if !path.exists() {
-            let mut warned = self.warned.lock().unwrap();
-            if warned.insert(name.to_string()) {
-                eprintln!("Warning: vault directory missing: {name}");
-            }
+            self.warn_once(name, &format!("vault directory missing: {name}"));
         }
         path
     }
 
-    /// The Intake folder, once its JD ID is approved. `None` until then.
+    /// The Intake folder, once its JD ID is approved. `None` until then, with
+    /// a warning so the features that need it are not silently off.
     #[must_use]
     pub fn intake_dir(&self) -> Option<PathBuf> {
-        let id = INTAKE_JD_ID?;
+        let Some(id) = INTAKE_JD_ID else {
+            self.warn_once(
+                "Intake JD ID",
+                "no Intake JD ID is approved yet; the daily note, raw inbox and triage patterns are off",
+            );
+            return None;
+        };
         match self.jd_folder(id) {
             Ok(dir) => Some(dir),
             Err(e) => {
@@ -842,12 +854,16 @@ mod tests {
         );
     }
 
-    /// A JDex tree with `41.13 Training` and `41.1 Pilot` under one category,
-    /// a garden area for a second category, and the management area `00-09`.
+    /// A JDex tree with `41.13 Training` and `41.12 Pilot` under one category,
+    /// beside folders named `41.1 …` and `41.130 …` that only look like
+    /// `41.13`, a garden area for a second category, and the management area
+    /// `00-09`.
     fn jdex_tree(root: &Path) {
         for dir in [
             "40-49 Volunteering/41 Sea rescue/41.13 Training",
             "40-49 Volunteering/41 Sea rescue/41.12 Pilot",
+            "40-49 Volunteering/41 Sea rescue/41.1 Drafts",
+            "40-49 Volunteering/41 Sea rescue/41.130 Logbook",
             "10-19 Home/11 Garden/11.02 Plants",
             "00-09 System/00 Management/00.01 Intake",
         ] {
@@ -933,6 +949,17 @@ mod tests {
             vault.jd_id_of(&scratch.path().join("40-49 Volunteering/notes.md")),
             Err(JdError::NoIdFolder(_))
         ));
+        for near_miss in ["41.1 Drafts", "41.130 Logbook"] {
+            let file = scratch
+                .path()
+                .join("40-49 Volunteering/41 Sea rescue")
+                .join(near_miss)
+                .join("x.md");
+            assert!(
+                matches!(vault.jd_id_of(&file), Err(JdError::NoIdFolder(_))),
+                "{near_miss} must not read as 41.13"
+            );
+        }
         assert!(matches!(
             vault.jd_id_of(Path::new("/elsewhere/41.13 Training/x.md")),
             Err(JdError::NoIdFolder(_))

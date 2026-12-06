@@ -65,12 +65,8 @@ impl Pipeline {
 /// Prepare one derived record per source record without filtering, merging, or
 /// truncating source bodies. Raw evidence is persisted before this is called.
 #[must_use]
-pub fn prepare_evidence(
-    records: Vec<Record>,
-    vault_path: impl AsRef<std::path::Path>,
-) -> Vec<Record> {
-    let vault = pasta_common::vault::Vault::new(vault_path.as_ref());
-    let registry = std::sync::Arc::new(registry::EntityRegistry::load(&vault));
+pub fn prepare_evidence(records: Vec<Record>, vault: &pasta_common::vault::Vault) -> Vec<Record> {
+    let registry = std::sync::Arc::new(registry::EntityRegistry::load(vault));
     Pipeline::new(vec![
         Box::new(normalize::NormalizeStage::new(registry.clone())),
         Box::new(extract::ExtractStage::new()),

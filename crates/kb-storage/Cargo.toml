@@ -26,6 +26,8 @@ dirs = { workspace = true }
 tokio = { workspace = true }
 # Integration tests derive relations to feed the graph store.
 kb-pipeline = { path = "../kb-pipeline" }
+# The vault value `prepare_evidence` reads the entity registry from.
+pasta-common = { path = "../common" }
 
 [lints]
 workspace = true
