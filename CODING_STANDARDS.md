@@ -6,7 +6,7 @@ Judgement calls the reviewer enforces. Mechanical rules live in CI (`cargo fmt`,
 - **Behaviour changes are named.** A PR that changes what a user or another module can observe lists each change with an old → new example in its body. The reviewer checks every reader of the changed format.
 - **Glossary terms in names.** Types, functions and tests use the terms in `GLOSSARY.md` (JD ID, Intake, Evidence, Original), not their `_Avoid_` synonyms.
 - **ADRs are respected.** A change that contradicts `docs/adr/` says so in the PR body and explains why.
-- **Nothing switches off silently.** When a change disables a feature until later work lands, the code logs a warning saying what is off and why, and the PR body lists it.
+- **Nothing switches off silently.** When a change disables a feature until later work lands, the code logs a warning saying what is off and why, and the PR body lists it. In `pasta-assistant`, which has no logger, that means a line on stderr plus a field in the command's JSON output. Items a batch skips are counted and listed, never dropped without trace.
 - **Secrets never print.** A type holding an API key, token or password implements `Debug` by hand and redacts the secret; it never derives `Debug`.
 - **Tests stay off real data.** Tests use temporary directories and fake or local adapters. They never read the user's config or data directory, and never reach a network service.
 - **Replacements keep implicit duties.** When code replaces older code (a refactor, a new helper, an in-place clear instead of a delete), the PR checks what the old code did as a side effect, such as upgrading an on-disk schema, creating directories or ordering writes, and keeps or deliberately drops each one.
