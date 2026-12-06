@@ -11,7 +11,7 @@ How an agent implements one GitHub ticket in this repo.
 
 - The workspace needs `protoc`, `pkg-config` and OpenSSL headers (`apt-get install -y protobuf-compiler pkg-config libssl-dev`), as CI installs.
 - The Rust version is pinned in `rust-toolchain.toml`; `rustup` installs it on first use.
-- Test one crate while you work: `cargo test -p <crate>`. While iterating on lints, `cargo clippy -p <crate> --no-deps --all-targets -- -D warnings` checks only that crate. Package names come from each crate's `Cargo.toml` (`crates/assistant` is `pasta-assistant`, `crates/backend` is `pasta-backend`, etc.).
+- Test while you work with workspace-level commands, filtered by test name: `cargo test --workspace <name-filter>`. They reuse the shared build cache. `-p <crate>` can resolve different features and rebuild lancedb from scratch, which takes several minutes. Give any cargo command a 10-minute timeout. While iterating on lints, `cargo clippy -p <crate> --no-deps --all-targets -- -D warnings` checks only that crate. Package names come from each crate's `Cargo.toml` (`crates/assistant` is `pasta-assistant`, `crates/backend` is `pasta-backend`, etc.).
 - `pasta-backend`, `kb-cli` and `kb-mcp` are binaries, so integration tests in their `tests/` folder can't call internal functions. Put tests for those crates in a `#[cfg(test)]` module next to the code.
 - Before committing, run what CI runs: `cargo fmt --all -- --check` (fix with `cargo fmt --all`), `cargo build --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace`. All three are green on `main`, so any failure is yours to fix. Lints are clippy `pedantic` and `nursery` at warn, so `-D warnings` makes every one of them fatal. For changes to `crates/assistant`, `crates/kb-fetchers`, `crates/common` or the root `Cargo.toml`/`Cargo.lock`, also run what the `Assistant tools` workflow runs: `cargo fmt -p pasta-assistant -- --check`, `cargo test --locked -p pasta-assistant -p kb-fetchers` and `cargo clippy --locked -p pasta-assistant -p kb-fetchers --all-targets -- -D warnings`.
 - CI always runs the `llm-wiki/` tests; if you touch `llm-wiki/`, run `python3 -m unittest discover -s llm-wiki/tests -p 'test_*.py'`.
@@ -25,6 +25,8 @@ After deleting or renaming anything, `rg -w` for each old name and term. Update 
 ## When the brief doesn't match the code
 
 If the brief asks for something the code makes impossible (for example, it names a module that isn't compiled or a function that no longer exists), do the rest of the ticket and describe the mismatch in your final report. The coordinator decides what happens to the remainder.
+
+If an acceptance criterion can be read narrowly or broadly (for example, "no test reads config": this ticket's tests, or every test?), meet the reading that matches the ticket's purpose and state the reading you chose in your report.
 
 ## Commit and report
 

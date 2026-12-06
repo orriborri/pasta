@@ -6,3 +6,4 @@ Judgement calls the reviewer enforces. Mechanical rules live in CI (`cargo fmt`,
 - **Behaviour changes are named.** A PR that changes what a user or another module can observe lists each change with an old → new example in its body. The reviewer checks every reader of the changed format.
 - **Glossary terms in names.** Types, functions and tests use the terms in `GLOSSARY.md` (JD ID, Intake, Evidence, Original), not their `_Avoid_` synonyms.
 - **ADRs are respected.** A change that contradicts `docs/adr/` says so in the PR body and explains why.
+- **Nothing switches off silently.** When a change disables a feature until later work lands, the code logs a warning saying what is off and why, and the PR body lists it.
