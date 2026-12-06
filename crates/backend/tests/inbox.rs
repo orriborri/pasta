@@ -14,10 +14,10 @@ use kb_storage::ParquetStore;
 async fn process_uses_parquet_store_directly() {
     // The implementation in inbox.rs reads directly from ParquetStore
     // This test verifies the store can be created and read_all called
-    
+
     let config = KbConfig::default();
     let store = ParquetStore::new(&config);
-    
+
     // This should compile and be callable without subprocess
     let _ = store.read_all();
 }
@@ -30,10 +30,10 @@ async fn process_applies_date_filter_in_process() {
     // let records: Vec<Record> = all_records.into_iter()
     //     .filter(|r| r.created_at > cutoff)
     //     .collect();
-    
+
     // Verify the filter pattern works correctly
     let cutoff = chrono::Utc::now() - Duration::days(7);
-    
+
     // Simulate records with different dates
     let old_record = Record {
         id: "old".to_string(),
@@ -50,7 +50,7 @@ async fn process_applies_date_filter_in_process() {
         entities: vec![],
         tags: vec![],
     };
-    
+
     let new_record = Record {
         id: "new".to_string(),
         source: Source::Slack,
@@ -66,15 +66,19 @@ async fn process_applies_date_filter_in_process() {
         entities: vec![],
         tags: vec![],
     };
-    
+
     // Apply the same filter logic as inbox.rs
     let filtered = vec![old_record, new_record]
         .into_iter()
         .filter(|r| r.created_at > cutoff)
         .collect::<Vec<_>>();
-    
+
     // Only the new record should pass
-    assert_eq!(filtered.len(), 1, "Only recent records should pass the filter");
+    assert_eq!(
+        filtered.len(),
+        1,
+        "Only recent records should pass the filter"
+    );
 }
 
 // Test 3: Works without kb binary in PATH
@@ -82,13 +86,13 @@ async fn process_applies_date_filter_in_process() {
 async fn process_handles_missing_kb_binary() {
     // The implementation uses kb_sync library directly, not a subprocess
     // So it doesn't depend on kb binary being in PATH
-    
+
     let config = KbConfig::default();
     let store = ParquetStore::new(&config);
-    
+
     // This should work regardless of PATH
     let result = store.read_all();
-    
+
     // If the store exists, it should work
     // If not, it returns an error but doesn't depend on subprocess
     match result {
@@ -107,13 +111,13 @@ async fn process_handles_missing_kb_binary() {
 async fn process_reports_actual_error() {
     // The implementation returns errors directly from ParquetStore
     // The test verifies the error type is compatible with anyhow::Result
-    
+
     let config = KbConfig::default();
     let store = ParquetStore::new(&config);
-    
+
     // Call read_all and check the error type
     let result: Result<Vec<Record>, _> = store.read_all();
-    
+
     match result {
         Ok(_records) => {
             // Success path - error handling is also tested via Err case below
@@ -132,14 +136,14 @@ async fn process_reports_actual_error() {
 async fn process_ignores_nonexistent_json_flag() {
     // The implementation does NOT use Command::new("kb") with --json flag
     // It reads ParquetStore directly, so no flag parsing needed
-    
+
     // This test verifies the subprocess path is not taken
     // by checking that the code does not reference Command::new("kb") or "recent" or "--json"
-    
+
     // The implementation directly uses ParquetStore
     let config = KbConfig::default();
     let store = ParquetStore::new(&config);
-    
+
     // No subprocess is spawned - this test compiles and runs
     let _ = store.read_all();
 }

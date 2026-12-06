@@ -33,13 +33,16 @@ impl EntityRegistry {
     /// Resolve an author identifier to a canonical name.
     #[must_use]
     pub fn resolve_person(&self, id: &str) -> Option<&str> {
-        self.people.get(&id.to_lowercase()).map(std::string::String::as_str)
+        self.people
+            .get(&id.to_lowercase())
+            .map(std::string::String::as_str)
     }
 
     /// Find which project a Linear issue prefix belongs to.
     #[must_use]
     pub fn project_for_linear(&self, prefix: &str) -> Option<&str> {
-        self.projects.values()
+        self.projects
+            .values()
             .find(|p| p.linear_prefix.as_deref() == Some(prefix))
             .map(|p| p.name.as_str())
     }
@@ -48,8 +51,13 @@ impl EntityRegistry {
     #[must_use]
     pub fn project_for_repo(&self, repo: &str) -> Option<&str> {
         let repo_lower = repo.to_lowercase();
-        self.projects.values()
-            .find(|p| p.gitlab_repos.iter().any(|r| r.to_lowercase() == repo_lower))
+        self.projects
+            .values()
+            .find(|p| {
+                p.gitlab_repos
+                    .iter()
+                    .any(|r| r.to_lowercase() == repo_lower)
+            })
             .map(|p| p.name.as_str())
     }
 
@@ -57,22 +65,37 @@ impl EntityRegistry {
     #[must_use]
     pub fn project_for_channel(&self, channel: &str) -> Option<&str> {
         let ch_lower = channel.to_lowercase();
-        self.projects.values()
-            .find(|p| p.slack_channels.iter().any(|c| c.to_lowercase() == ch_lower))
+        self.projects
+            .values()
+            .find(|p| {
+                p.slack_channels
+                    .iter()
+                    .any(|c| c.to_lowercase() == ch_lower)
+            })
             .map(|p| p.name.as_str())
     }
 }
 
 fn load_people(dir: &Path) -> HashMap<String, String> {
     let mut map = HashMap::new();
-    if !dir.exists() { return map; }
-    let Ok(entries) = fs::read_dir(dir) else { return map };
+    if !dir.exists() {
+        return map;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return map;
+    };
 
     for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().is_some_and(|e| e == "md") {
-            let name = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
-            let Ok(content) = fs::read_to_string(&path) else { continue };
+            let name = path
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
+            let Ok(content) = fs::read_to_string(&path) else {
+                continue;
+            };
 
             for key in ["slack_id", "slack", "email", "gitlab", "linear"] {
                 if let Some(val) = note::value(&content, key) {
@@ -91,14 +114,24 @@ fn load_people(dir: &Path) -> HashMap<String, String> {
 
 fn load_projects(dir: &Path) -> HashMap<String, ProjectEntry> {
     let mut map = HashMap::new();
-    if !dir.exists() { return map; }
-    let Ok(entries) = fs::read_dir(dir) else { return map };
+    if !dir.exists() {
+        return map;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return map;
+    };
 
     for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().is_some_and(|e| e == "md") {
-            let name = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
-            let Ok(content) = fs::read_to_string(&path) else { continue };
+            let name = path
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
+            let Ok(content) = fs::read_to_string(&path) else {
+                continue;
+            };
 
             let mut proj = ProjectEntry {
                 name: name.clone(),
@@ -133,4 +166,3 @@ fn parse_list(val: &str) -> Vec<String> {
         .filter(|s| !s.is_empty())
         .collect()
 }
-

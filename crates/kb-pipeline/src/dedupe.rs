@@ -8,12 +8,15 @@ use crate::PipelineStage;
 pub struct DedupeStage;
 
 impl PipelineStage for DedupeStage {
-    fn name(&self) -> &'static str { "dedupe" }
+    fn name(&self) -> &'static str {
+        "dedupe"
+    }
 
     fn process(&self, records: Vec<Record>) -> Result<Vec<Record>> {
         let mut seen = HashSet::new();
-        Ok(records.into_iter().filter(|r| {
-            seen.insert(r.content_hash())
-        }).collect())
+        Ok(records
+            .into_iter()
+            .filter(|r| seen.insert(r.content_hash()))
+            .collect())
     }
 }

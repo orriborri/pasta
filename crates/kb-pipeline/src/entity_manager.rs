@@ -49,7 +49,9 @@ impl EntityManager {
                     // Surface identifier additions
                     for (key, val) in ids.filled_fields() {
                         surfaced.push(Discovery::NewIdentifier {
-                            person: name.clone(), key, value: val,
+                            person: name.clone(),
+                            key,
+                            value: val,
                         });
                     }
                 }
@@ -59,7 +61,9 @@ impl EntityManager {
                 let source = ids.primary_source();
                 let identifier = ids.primary_value();
                 surfaced.push(Discovery::NewPerson {
-                    name: name.clone(), source, identifier,
+                    name: name.clone(),
+                    source,
+                    identifier,
                 });
             }
         }
@@ -72,8 +76,12 @@ impl EntityManager {
 
     fn load_existing_people(&self) -> HashSet<String> {
         let mut names = HashSet::new();
-        if !self.people_dir.exists() { return names; }
-        let Ok(entries) = fs::read_dir(&self.people_dir) else { return names };
+        if !self.people_dir.exists() {
+            return names;
+        }
+        let Ok(entries) = fs::read_dir(&self.people_dir) else {
+            return names;
+        };
         for entry in entries.flatten() {
             if let Some(stem) = entry.path().file_stem() {
                 names.insert(stem.to_string_lossy().to_lowercase());
@@ -82,11 +90,16 @@ impl EntityManager {
         names
     }
 
-    fn discover_people(records: &[Record], existing: &HashSet<String>) -> HashMap<String, PersonIds> {
+    fn discover_people(
+        records: &[Record],
+        existing: &HashSet<String>,
+    ) -> HashMap<String, PersonIds> {
         let mut people: HashMap<String, PersonIds> = HashMap::new();
 
         for r in records {
-            if r.author.is_empty() || r.author == "?" || r.author == "unknown" { continue; }
+            if r.author.is_empty() || r.author == "?" || r.author == "unknown" {
+                continue;
+            }
 
             let name = &r.author;
             let entry = people.entry(name.clone()).or_default();
@@ -99,21 +112,33 @@ impl EntityManager {
                         entry.slack = Some(name.clone());
                     }
                 }
-                kb_core::Source::Gmail => { entry.email = Some(name.clone()); }
-                kb_core::Source::Linear => { entry.linear = Some(name.clone()); }
-                kb_core::Source::Git => { entry.gitlab = Some(name.clone()); }
+                kb_core::Source::Gmail => {
+                    entry.email = Some(name.clone());
+                }
+                kb_core::Source::Linear => {
+                    entry.linear = Some(name.clone());
+                }
+                kb_core::Source::Git => {
+                    entry.gitlab = Some(name.clone());
+                }
                 _ => {}
             }
         }
 
-        people.into_iter()
+        people
+            .into_iter()
             .filter(|(name, _)| !existing.contains(&name.to_lowercase()))
             .collect()
     }
 
     fn is_internal(&self, ids: &PersonIds) -> bool {
         if let Some(ref email) = ids.email {
-            if self.allowlist.domains.iter().any(|d| email.ends_with(d.as_str())) {
+            if self
+                .allowlist
+                .domains
+                .iter()
+                .any(|d| email.ends_with(d.as_str()))
+            {
                 return true;
             }
         }
@@ -125,7 +150,12 @@ impl EntityManager {
         let mut fm = String::from("---\n");
         writeln!(fm, "gitlab: \"{}\"", ids.gitlab.as_deref().unwrap_or("")).ok();
         writeln!(fm, "slack: \"{}\"", ids.slack.as_deref().unwrap_or("")).ok();
-        writeln!(fm, "slack_id: \"{}\"", ids.slack_id.as_deref().unwrap_or("")).ok();
+        writeln!(
+            fm,
+            "slack_id: \"{}\"",
+            ids.slack_id.as_deref().unwrap_or("")
+        )
+        .ok();
         writeln!(fm, "linear: \"{}\"", ids.linear.as_deref().unwrap_or("")).ok();
         writeln!(fm, "email: \"{}\"", ids.email.as_deref().unwrap_or("")).ok();
         fm.push_str("---\n");
@@ -135,7 +165,9 @@ impl EntityManager {
 
     /// Add missing identifiers to an existing People/ file. Never overwrites non-empty fields.
     fn add_missing_identifiers(path: &Path, ids: &PersonIds) -> bool {
-        let Ok(content) = fs::read_to_string(path) else { return false };
+        let Ok(content) = fs::read_to_string(path) else {
+            return false;
+        };
 
         let mut changed = false;
         let mut lines: Vec<String> = content.lines().map(String::from).collect();
@@ -150,7 +182,10 @@ impl EntityManager {
 
         for (key, value) in fields {
             let Some(val) = value else { continue };
-            if let Some(pos) = lines.iter().position(|l| l.trim().starts_with(&format!("{key}:"))) {
+            if let Some(pos) = lines
+                .iter()
+                .position(|l| l.trim().starts_with(&format!("{key}:")))
+            {
                 let line = &lines[pos];
                 if line.contains("\"\"") || line.ends_with(": ") {
                     lines[pos] = format!("{key}: \"{val}\"");
@@ -177,15 +212,22 @@ struct PersonIds {
 
 impl PersonIds {
     fn primary_source(&self) -> String {
-        if self.email.is_some() { "gmail".into() }
-        else if self.slack.is_some() || self.slack_id.is_some() { "slack".into() }
-        else if self.gitlab.is_some() { "git".into() }
-        else if self.linear.is_some() { "linear".into() }
-        else { "unknown".into() }
+        if self.email.is_some() {
+            "gmail".into()
+        } else if self.slack.is_some() || self.slack_id.is_some() {
+            "slack".into()
+        } else if self.gitlab.is_some() {
+            "git".into()
+        } else if self.linear.is_some() {
+            "linear".into()
+        } else {
+            "unknown".into()
+        }
     }
 
     fn primary_value(&self) -> String {
-        self.email.as_ref()
+        self.email
+            .as_ref()
             .or(self.slack.as_ref())
             .or(self.slack_id.as_ref())
             .or(self.gitlab.as_ref())
@@ -196,11 +238,21 @@ impl PersonIds {
 
     fn filled_fields(&self) -> Vec<(String, String)> {
         let mut out = Vec::new();
-        if let Some(v) = &self.gitlab { out.push(("gitlab".into(), v.clone())); }
-        if let Some(v) = &self.slack { out.push(("slack".into(), v.clone())); }
-        if let Some(v) = &self.slack_id { out.push(("slack_id".into(), v.clone())); }
-        if let Some(v) = &self.linear { out.push(("linear".into(), v.clone())); }
-        if let Some(v) = &self.email { out.push(("email".into(), v.clone())); }
+        if let Some(v) = &self.gitlab {
+            out.push(("gitlab".into(), v.clone()));
+        }
+        if let Some(v) = &self.slack {
+            out.push(("slack".into(), v.clone()));
+        }
+        if let Some(v) = &self.slack_id {
+            out.push(("slack_id".into(), v.clone()));
+        }
+        if let Some(v) = &self.linear {
+            out.push(("linear".into(), v.clone()));
+        }
+        if let Some(v) = &self.email {
+            out.push(("email".into(), v.clone()));
+        }
         out
     }
 }

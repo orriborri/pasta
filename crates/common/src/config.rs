@@ -31,13 +31,16 @@ pub fn init() -> Option<String> {
     }
     match fs::read_to_string(&path) {
         Ok(content) => match toml::from_str::<AppConfig>(&content) {
-            Ok(cfg) => { CONFIG.set(cfg).ok(); None }
+            Ok(cfg) => {
+                CONFIG.set(cfg).ok();
+                None
+            }
             Err(e) => {
                 let msg = format!("config parse error: {}", e);
                 CONFIG.set(AppConfig::default()).ok();
                 Some(msg)
             }
-        }
+        },
         Err(e) => {
             let msg = format!("config read error: {}", e);
             CONFIG.set(AppConfig::default()).ok();
@@ -68,7 +71,9 @@ fn kb_config_for(dir: &str) -> kb_core::KbConfig {
     if dir.is_empty() {
         kb_core::KbConfig::default()
     } else {
-        kb_core::KbConfig { data_dir: std::path::PathBuf::from(dir) }
+        kb_core::KbConfig {
+            data_dir: std::path::PathBuf::from(dir),
+        }
     }
 }
 
@@ -78,13 +83,19 @@ mod kb_config_tests {
 
     #[test]
     fn empty_data_dir_falls_back_to_the_default() {
-        assert_eq!(kb_config_for("").data_dir, kb_core::KbConfig::default().data_dir);
+        assert_eq!(
+            kb_config_for("").data_dir,
+            kb_core::KbConfig::default().data_dir
+        );
     }
 
     #[test]
     fn configured_scratch_data_dir_is_honoured() {
         let scratch = "/tmp/pasta-scratch-kb";
-        assert_eq!(kb_config_for(scratch).data_dir, std::path::PathBuf::from(scratch));
+        assert_eq!(
+            kb_config_for(scratch).data_dir,
+            std::path::PathBuf::from(scratch)
+        );
     }
 }
 
@@ -182,13 +193,31 @@ impl Default for AppConfig {
     fn default() -> Self {
         let mut schedules = HashMap::new();
         for name in &crate::data::FETCH_GROUP_NAMES {
-            schedules.insert(name.to_string(), NativeScheduleEntry { interval_minutes: 60, enabled: true });
+            schedules.insert(
+                name.to_string(),
+                NativeScheduleEntry {
+                    interval_minutes: 60,
+                    enabled: true,
+                },
+            );
         }
         {
             let name = &"vault-maintenance";
-            schedules.insert(name.to_string(), NativeScheduleEntry { interval_minutes: 1440, enabled: true });
+            schedules.insert(
+                name.to_string(),
+                NativeScheduleEntry {
+                    interval_minutes: 1440,
+                    enabled: true,
+                },
+            );
         }
-        schedules.insert("trello".to_string(), NativeScheduleEntry { interval_minutes: 10, enabled: true });
+        schedules.insert(
+            "trello".to_string(),
+            NativeScheduleEntry {
+                interval_minutes: 10,
+                enabled: true,
+            },
+        );
         Self {
             general: GeneralConfig::default(),
             schedules,
@@ -204,7 +233,11 @@ impl Default for AppConfig {
 impl Default for GeneralConfig {
     fn default() -> Self {
         Self {
-            vault_path: dirs::home_dir().unwrap().join("Obsidian/Readpeak").to_string_lossy().to_string(),
+            vault_path: dirs::home_dir()
+                .unwrap()
+                .join("Obsidian/Readpeak")
+                .to_string_lossy()
+                .to_string(),
             log_level: "info".to_string(),
         }
     }
@@ -212,10 +245,12 @@ impl Default for GeneralConfig {
 
 impl Default for NativeScheduleEntry {
     fn default() -> Self {
-        Self { interval_minutes: 60, enabled: true }
+        Self {
+            interval_minutes: 60,
+            enabled: true,
+        }
     }
 }
-
 
 impl Default for GogConfig {
     fn default() -> Self {
@@ -225,7 +260,11 @@ impl Default for GogConfig {
             credentials_file: String::new(),
             keyring_backend: "file".to_string(),
             keyring_password: "pasta-gog-keyring".to_string(),
-            home: dirs::home_dir().unwrap().join(".kiro/gog").to_string_lossy().to_string(),
+            home: dirs::home_dir()
+                .unwrap()
+                .join(".kiro/gog")
+                .to_string_lossy()
+                .to_string(),
             calendar_ids: vec![],
         }
     }
@@ -235,7 +274,11 @@ impl Default for KbSection {
     fn default() -> Self {
         Self {
             write_vault_metadata: true,
-            data_dir: dirs::home_dir().unwrap().join(".kb").to_string_lossy().to_string(),
+            data_dir: dirs::home_dir()
+                .unwrap()
+                .join(".kb")
+                .to_string_lossy()
+                .to_string(),
             internal_domains: vec!["@readpeak.com".into()],
             internal_slack: true,
         }
@@ -323,5 +366,6 @@ token = ""
 board_id = ""
 # Push task bodies (verbatim Slack/Gmail/GitLab content) into card descriptions.
 sync_description = false
-"#.to_string()
+"#
+    .to_string()
 }

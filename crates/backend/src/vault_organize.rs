@@ -27,15 +27,25 @@ fn daily_candidates(records: &[Record], today: NaiveDate) -> Vec<(String, String
         .iter()
         .filter_map(|rec| {
             let src = rec.source.to_string();
-            if !matches!(src.as_str(), "slack" | "gmail" | "linear") { return None; }
-            if Local.from_utc_datetime(&rec.created_at.naive_utc()).date_naive() != today { return None; }
+            if !matches!(src.as_str(), "slack" | "gmail" | "linear") {
+                return None;
+            }
+            if Local
+                .from_utc_datetime(&rec.created_at.naive_utc())
+                .date_naive()
+                != today
+            {
+                return None;
+            }
 
             let summary = if rec.title.is_empty() {
                 rec.content.lines().next().unwrap_or("").to_string()
             } else {
                 rec.title.clone()
             };
-            if summary.trim().is_empty() { return None; }
+            if summary.trim().is_empty() {
+                return None;
+            }
             Some((src, summary))
         })
         .collect()
@@ -59,16 +69,21 @@ pub async fn generate_daily() -> Result<()> {
     let mut activity: Vec<ActivityItem> = Vec::new(); // (source, text, backlinks)
     for (src, summary) in daily_candidates(&records, today_date) {
         // Related vault notes as backlinks, via kb-engine search.
-        let backlinks: Vec<String> = crate::kb_search::search(&summary, Some("vault"), None, None, 3)
-            .await
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|r| {
-                let t = title_of(&r.content);
-                if t.is_empty() { None } else { Some(format!("[[{t}]]")) }
-            })
-            .take(2)
-            .collect();
+        let backlinks: Vec<String> =
+            crate::kb_search::search(&summary, Some("vault"), None, None, 3)
+                .await
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|r| {
+                    let t = title_of(&r.content);
+                    if t.is_empty() {
+                        None
+                    } else {
+                        Some(format!("[[{t}]]"))
+                    }
+                })
+                .take(2)
+                .collect();
 
         activity.push((src, summary, backlinks));
     }
@@ -93,8 +108,16 @@ pub async fn generate_daily() -> Result<()> {
         };
         section.push_str(&format!("{heading}\n"));
         for item in items {
-            let link_str = if item.2.is_empty() { String::new() } else { format!(" → {}", item.2.join(", ")) };
-            section.push_str(&format!("- {}{}\n", item.1.chars().take(80).collect::<String>(), link_str));
+            let link_str = if item.2.is_empty() {
+                String::new()
+            } else {
+                format!(" → {}", item.2.join(", "))
+            };
+            section.push_str(&format!(
+                "- {}{}\n",
+                item.1.chars().take(80).collect::<String>(),
+                link_str
+            ));
         }
         section.push('\n');
     }
@@ -102,8 +125,12 @@ pub async fn generate_daily() -> Result<()> {
     // Write to daily note, preserving content after the activity feed section.
     let existing = fs::read_to_string(&daily_path).unwrap_or_default();
     let updated = if existing.contains("## 🔗 Activity Feed") {
-        let before = existing.split("## 🔗 Activity Feed").next().unwrap_or(&existing);
-        let after_section_start = existing.find("## 🔗 Activity Feed").unwrap() + "## 🔗 Activity Feed".len();
+        let before = existing
+            .split("## 🔗 Activity Feed")
+            .next()
+            .unwrap_or(&existing);
+        let after_section_start =
+            existing.find("## 🔗 Activity Feed").unwrap() + "## 🔗 Activity Feed".len();
         let rest = &existing[after_section_start..];
         let after = rest.find("\n## ").map_or("", |i| &rest[i..]);
         format!("{}{}{}", before.trim_end(), section, after)
@@ -155,7 +182,9 @@ mod tests {
     fn record_stored_in_several_versions_is_listed_once_in_daily_feed() {
         let dir = std::env::temp_dir().join(format!("pasta-daily-current-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let store = ParquetStore::new(&KbConfig { data_dir: dir.clone() });
+        let store = ParquetStore::new(&KbConfig {
+            data_dir: dir.clone(),
+        });
 
         let now = Utc::now();
         store

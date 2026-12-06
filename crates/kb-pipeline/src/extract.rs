@@ -33,7 +33,9 @@ impl ExtractStage {
 }
 
 impl PipelineStage for ExtractStage {
-    fn name(&self) -> &'static str { "extract" }
+    fn name(&self) -> &'static str {
+        "extract"
+    }
 
     fn process(&self, mut records: Vec<Record>) -> Result<Vec<Record>> {
         for r in &mut records {

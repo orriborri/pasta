@@ -21,7 +21,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use pasta_common::note;
-use pasta_common::vault::{self, STATUS_DONE, STATUS_OPEN, STATUS_PENDING, STATUS_REJECTED, VaultLayout};
+use pasta_common::vault::{
+    self, VaultLayout, STATUS_DONE, STATUS_OPEN, STATUS_PENDING, STATUS_REJECTED,
+};
 
 use crate::util::log;
 use client::{Card, TrelloClient};
@@ -121,7 +123,10 @@ async fn ensure_lists(trello: &TrelloClient) -> anyhow::Result<HashMap<String, S
     let mut by_name: HashMap<String, String> =
         existing.into_iter().map(|l| (l.name, l.id)).collect();
 
-    let wanted = COLUMNS.iter().map(|(name, _)| *name).chain(std::iter::once(LIST_DONE));
+    let wanted = COLUMNS
+        .iter()
+        .map(|(name, _)| *name)
+        .chain(std::iter::once(LIST_DONE));
     for name in wanted {
         if !by_name.contains_key(name) {
             let created = trello.create_list(name).await?;
@@ -139,11 +144,15 @@ fn pull_card_changes(
     lists: &HashMap<String, String>,
     stats: &mut Stats,
 ) {
-    let list_names: HashMap<&str, &str> =
-        lists.iter().map(|(name, id)| (id.as_str(), name.as_str())).collect();
+    let list_names: HashMap<&str, &str> = lists
+        .iter()
+        .map(|(name, id)| (id.as_str(), name.as_str()))
+        .collect();
 
     for file in files.iter_mut() {
-        let Some(card_id) = file.card_id.clone() else { continue };
+        let Some(card_id) = file.card_id.clone() else {
+            continue;
+        };
         let Some(card) = by_id.get(card_id.as_str()) else {
             // Card deleted outright. Unlink rather than drop the task — the push
             // phase recreates it, so a stray delete cannot lose work.
@@ -165,7 +174,10 @@ fn pull_card_changes(
         }
 
         if !card.closed && file.list_id.as_deref() != Some(card.id_list.as_str()) {
-            if let Some((status, tag)) = list_names.get(card.id_list.as_str()).and_then(|n| meaning(n)) {
+            if let Some((status, tag)) = list_names
+                .get(card.id_list.as_str())
+                .and_then(|n| meaning(n))
+            {
                 if file.status != status {
                     file.set("status", status);
                     file.status = status.to_string();
@@ -198,14 +210,12 @@ fn pull_card_changes(
 /// almost always a task `vault_manager` already archived out of `Tasks/`, so
 /// adopting it would resurrect finished work. Cards linked from anywhere in the
 /// vault — including `4. Archive/` — are likewise left alone.
-fn adopt_new_cards(
-    cards: &[Card],
-    lists: &HashMap<String, String>,
-    stats: &mut Stats,
-) {
+fn adopt_new_cards(cards: &[Card], lists: &HashMap<String, String>, stats: &mut Stats) {
     let linked = linked_card_ids();
-    let list_names: HashMap<&str, &str> =
-        lists.iter().map(|(name, id)| (id.as_str(), name.as_str())).collect();
+    let list_names: HashMap<&str, &str> = lists
+        .iter()
+        .map(|(name, id)| (id.as_str(), name.as_str()))
+        .collect();
     let vault = Path::new(vault::vault_path());
     let layout = VaultLayout::new(vault);
     let tasks_dir = layout.tasks();
@@ -215,7 +225,10 @@ fn adopt_new_cards(
         if linked.contains(&card.id) {
             continue;
         }
-        let Some((status, tag)) = list_names.get(card.id_list.as_str()).and_then(|n| meaning(n)) else {
+        let Some((status, tag)) = list_names
+            .get(card.id_list.as_str())
+            .and_then(|n| meaning(n))
+        else {
             continue;
         };
         if status == STATUS_DONE {
@@ -280,7 +293,9 @@ async fn push_task_changes(
             continue;
         }
 
-        let Some(list_id) = lists.get(target_list(&file.content, &file.status)) else { continue };
+        let Some(list_id) = lists.get(target_list(&file.content, &file.status)) else {
+            continue;
+        };
 
         match file.card_id.clone() {
             None => {
@@ -288,7 +303,10 @@ async fn push_task_changes(
                 if title.is_empty() {
                     continue;
                 }
-                match trello.create_card(list_id, &title, &description(&file.content)).await {
+                match trello
+                    .create_card(list_id, &title, &description(&file.content))
+                    .await
+                {
                     Ok(card) => {
                         file.set("trello_card", &card.id);
                         file.set("trello_list", &card.id_list);
@@ -325,7 +343,12 @@ fn target_list(content: &str, status: &str) -> &'static str {
         return LIST_DONE;
     }
     vault::column_tag(content)
-        .and_then(|tag| COLUMNS.iter().find(|(_, t)| *t == tag).map(|(name, _)| *name))
+        .and_then(|tag| {
+            COLUMNS
+                .iter()
+                .find(|(_, t)| *t == tag)
+                .map(|(name, _)| *name)
+        })
         .unwrap_or(DEFAULT_LIST)
 }
 
@@ -334,7 +357,8 @@ fn meaning(list_name: &str) -> Option<(&'static str, Option<&'static str>)> {
     if list_name == LIST_DONE {
         return Some((STATUS_DONE, None));
     }
-    COLUMNS.iter()
+    COLUMNS
+        .iter()
         .find(|(name, _)| *name == list_name)
         .map(|(_, tag)| (STATUS_OPEN, Some(*tag)))
 }

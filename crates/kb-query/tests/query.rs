@@ -183,13 +183,8 @@ fn get_changes_pages_stably_with_opaque_cursor() {
     assert_eq!(second.records[0].record_id, "slack-C1-1.0");
     assert_ne!(second.next_cursor.as_deref(), Some(cursor.as_str()));
 
-    let empty = kb_query::get_changes(
-        &tc.config,
-        second.next_cursor.as_deref(),
-        Some("git"),
-        10,
-    )
-    .unwrap();
+    let empty =
+        kb_query::get_changes(&tc.config, second.next_cursor.as_deref(), Some("git"), 10).unwrap();
     assert!(empty.records.is_empty());
     assert_eq!(empty.next_cursor, second.next_cursor);
 }
@@ -198,7 +193,12 @@ fn get_changes_pages_stably_with_opaque_cursor() {
 fn get_changes_pages_by_ingestion_not_source_time() {
     let tc = TempConfig::new();
     let store = ParquetStore::new(&tc.config);
-    let future_event = rec("calendar-future", Source::Calendar, Kind::Event, at(2099, 1, 1));
+    let future_event = rec(
+        "calendar-future",
+        Source::Calendar,
+        Kind::Event,
+        at(2099, 1, 1),
+    );
     store.write_at(&[future_event], at(2026, 9, 1)).unwrap();
 
     let first = kb_query::get_changes(&tc.config, None, None, 10).unwrap();
@@ -210,7 +210,11 @@ fn get_changes_pages_by_ingestion_not_source_time() {
     store.write_at(&[late], at(2026, 9, 2)).unwrap();
 
     let second = kb_query::get_changes(&tc.config, Some(&cursor), None, 10).unwrap();
-    let ids: Vec<_> = second.records.iter().map(|r| r.record_id.as_str()).collect();
+    let ids: Vec<_> = second
+        .records
+        .iter()
+        .map(|r| r.record_id.as_str())
+        .collect();
     assert_eq!(ids, ["git-old-commit"]);
     assert!(second.records[0].ingested_at.starts_with("2026-09-02"));
 }
@@ -222,7 +226,9 @@ fn get_changes_reports_newest_ingested_version() {
     let mut v1 = rec("linear-AB-1", Source::Linear, Kind::Issue, at(2026, 1, 1));
     store.write_at(&[v1.clone()], at(2026, 9, 1)).unwrap();
     v1.title = "renamed".into();
-    store.write_at(&[v1], at(2026, 9, 1) + chrono::Duration::milliseconds(1)).unwrap();
+    store
+        .write_at(&[v1], at(2026, 9, 1) + chrono::Duration::milliseconds(1))
+        .unwrap();
 
     let page = kb_query::get_changes(&tc.config, None, None, 10).unwrap();
     assert_eq!(page.records.len(), 1);
@@ -251,7 +257,10 @@ fn late_arrival_and_same_timestamp_edit_are_visible_after_cursor() {
     assert_eq!(edited.records.len(), 1);
     let evidence = kb_query::get_evidence(&tc.config, &["git-late"]).unwrap();
     assert_eq!(evidence.len(), 1);
-    assert_eq!(evidence[0].content, "Edited without changing source timestamp");
+    assert_eq!(
+        evidence[0].content,
+        "Edited without changing source timestamp"
+    );
 }
 
 #[test]
@@ -259,8 +268,12 @@ fn assistant_capture_restart_import_retrieve_and_search_preserves_versions() {
     let temp = TempConfig::new();
     let path = temp.dir.join("assistant.sqlite");
     let store = pasta_assistant::Store::open(&path).unwrap();
-    let id = store.capture("telegram", "owner/chat/message", "Call the electrician").unwrap();
-    store.capture("telegram", "owner/chat/message", "Call the plumber instead").unwrap();
+    let id = store
+        .capture("telegram", "owner/chat/message", "Call the electrician")
+        .unwrap();
+    store
+        .capture("telegram", "owner/chat/message", "Call the plumber instead")
+        .unwrap();
     drop(store);
     let records = kb_fetchers::assistant::fetch(&path).unwrap();
     let parquet = ParquetStore::new(&temp.config);
@@ -299,13 +312,20 @@ else:
           {'partId':'1','filename':'../notes.txt','mimeType':'text/plain','body':{'size':len(data),'data':base64.urlsafe_b64encode(data).decode()}}]}}}))
 ").unwrap();
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let fetcher = kb_fetchers::gmail::GmailFetcher::new().with_account("owner@example.com")
-        .with_gog_executable(&executable).with_evidence_dir(temp.dir.join("originals"));
-    let config = KbConfig { data_dir: temp.dir.join("indexes") };
+    let fetcher = kb_fetchers::gmail::GmailFetcher::new()
+        .with_account("owner@example.com")
+        .with_gog_executable(&executable)
+        .with_evidence_dir(temp.dir.join("originals"));
+    let config = KbConfig {
+        data_dir: temp.dir.join("indexes"),
+    };
     let state = kb_core::SyncState::open_staged(&config).unwrap();
     let records = fetcher.fetch(&state).await.unwrap();
     assert_eq!(records.len(), 2);
-    let attachment = records.iter().find(|record| record.kind == Kind::Doc).unwrap();
+    let attachment = records
+        .iter()
+        .find(|record| record.kind == Kind::Doc)
+        .unwrap();
     let attachment_id = attachment.id.clone();
     let expected_content = attachment.content.clone();
     ParquetStore::new(&config).write_changed(&records).unwrap();

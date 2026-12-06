@@ -18,7 +18,9 @@ impl EnrichStage {
 }
 
 impl PipelineStage for EnrichStage {
-    fn name(&self) -> &'static str { "enrich" }
+    fn name(&self) -> &'static str {
+        "enrich"
+    }
 
     fn process(&self, mut records: Vec<Record>) -> Result<Vec<Record>> {
         for r in &mut records {
@@ -36,7 +38,10 @@ impl PipelineStage for EnrichStage {
 
             // Try to resolve project from thread_id (channel-based)
             if r.thread_id.starts_with("slack-channel-") {
-                let channel = r.title.split(" - ").next()
+                let channel = r
+                    .title
+                    .split(" - ")
+                    .next()
                     .unwrap_or("")
                     .trim_start_matches('#');
                 if let Some(project) = self.registry.project_for_channel(channel) {

@@ -1,15 +1,15 @@
 use anyhow::Result;
 use arrow_array::{ArrayRef, RecordBatch, StringArray};
 use arrow_schema::{DataType, Field, Schema};
+use chrono::{DateTime, NaiveDateTime, Utc};
 use kb_core::{KbConfig, Kind, Record, Source};
-use parquet::arrow::ArrowWriter;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+use parquet::arrow::ArrowWriter;
 use parquet::file::properties::WriterProperties;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use chrono::{DateTime, NaiveDateTime, Utc};
+use std::sync::Arc;
 
 static BATCH_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -20,7 +20,9 @@ pub struct ParquetStore {
 impl ParquetStore {
     #[must_use]
     pub fn new(config: &KbConfig) -> Self {
-        Self { raw_dir: config.raw_dir() }
+        Self {
+            raw_dir: config.raw_dir(),
+        }
     }
 
     /// Write records to Parquet, partitioned by source/month.
@@ -52,14 +54,18 @@ impl ParquetStore {
         let sequence = BATCH_SEQUENCE.fetch_add(1, Ordering::Relaxed);
 
         // Group by source + month
-        let mut groups: std::collections::HashMap<String, Vec<&Record>> = std::collections::HashMap::new();
+        let mut groups: std::collections::HashMap<String, Vec<&Record>> =
+            std::collections::HashMap::new();
         for r in records {
             let key = format!("{}/{}", r.source, r.created_at.format("%Y-%m"));
             groups.entry(key).or_default().push(r);
         }
 
         for (partition, recs) in &groups {
-            let path = self.raw_dir.join(format!("{partition}/{batch_ts}-{}-{sequence}.parquet", std::process::id()));
+            let path = self.raw_dir.join(format!(
+                "{partition}/{batch_ts}-{}-{sequence}.parquet",
+                std::process::id()
+            ));
             fs::create_dir_all(path.parent().unwrap())?;
             Self::write_batch(&path, recs)?;
         }
@@ -71,7 +77,10 @@ impl ParquetStore {
         let batch = Self::records_to_batch(records, &schema)?;
 
         let temporary = path.with_extension("parquet.tmp");
-        let file = fs::OpenOptions::new().write(true).create_new(true).open(&temporary)?;
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
         let props = WriterProperties::builder().build();
         let mut writer = ArrowWriter::try_new(file, Arc::new(schema), Some(props))?;
         writer.write(&batch)?;
@@ -89,17 +98,29 @@ impl ParquetStore {
         let titles: Vec<&str> = records.iter().map(|r| r.title.as_str()).collect();
         let contents: Vec<&str> = records.iter().map(|r| r.content.as_str()).collect();
         let authors: Vec<&str> = records.iter().map(|r| r.author.as_str()).collect();
-        let participants: Vec<String> = records.iter().map(|r| serde_json::to_string(&r.participants)).collect::<std::result::Result<_, _>>()?;
-        let participants_ref: Vec<&str> = participants.iter().map(std::string::String::as_str).collect();
+        let participants: Vec<String> = records
+            .iter()
+            .map(|r| serde_json::to_string(&r.participants))
+            .collect::<std::result::Result<_, _>>()?;
+        let participants_ref: Vec<&str> = participants
+            .iter()
+            .map(std::string::String::as_str)
+            .collect();
         let created: Vec<String> = records.iter().map(|r| r.created_at.to_rfc3339()).collect();
         let created_ref: Vec<&str> = created.iter().map(std::string::String::as_str).collect();
         let updated: Vec<String> = records.iter().map(|r| r.updated_at.to_rfc3339()).collect();
         let updated_ref: Vec<&str> = updated.iter().map(std::string::String::as_str).collect();
         let urls: Vec<&str> = records.iter().map(|r| r.url.as_str()).collect();
         let thread_ids: Vec<&str> = records.iter().map(|r| r.thread_id.as_str()).collect();
-        let entities: Vec<String> = records.iter().map(|r| serde_json::to_string(&r.entities)).collect::<std::result::Result<_, _>>()?;
+        let entities: Vec<String> = records
+            .iter()
+            .map(|r| serde_json::to_string(&r.entities))
+            .collect::<std::result::Result<_, _>>()?;
         let entities_ref: Vec<&str> = entities.iter().map(std::string::String::as_str).collect();
-        let tags: Vec<String> = records.iter().map(|r| serde_json::to_string(&r.tags)).collect::<std::result::Result<_, _>>()?;
+        let tags: Vec<String> = records
+            .iter()
+            .map(|r| serde_json::to_string(&r.tags))
+            .collect::<std::result::Result<_, _>>()?;
         let tags_ref: Vec<&str> = tags.iter().map(std::string::String::as_str).collect();
 
         let columns: Vec<ArrayRef> = vec![
@@ -144,7 +165,11 @@ impl ParquetStore {
     /// # Errors
     /// Returns error if a Parquet file cannot be opened or parsed.
     pub fn read_all(&self) -> Result<Vec<Record>> {
-        Ok(self.read_all_ingested()?.into_iter().map(|(r, _)| r).collect())
+        Ok(self
+            .read_all_ingested()?
+            .into_iter()
+            .map(|(r, _)| r)
+            .collect())
     }
 
     /// Read every stored record version together with the time Pasta wrote it.
@@ -204,14 +229,23 @@ impl ParquetStore {
     /// # Errors
     /// Returns an error if reading or durable writing fails.
     pub fn write_changed(&self, records: &[Record]) -> Result<usize> {
-        let mut latest: std::collections::HashMap<_, _> = self.read_latest()?.into_iter()
-            .map(|r| (r.id.clone(), r.content_hash())).collect();
-        let changed: Vec<_> = records.iter().filter(|record| {
-            let hash = record.content_hash();
-            if latest.get(&record.id) == Some(&hash) { return false; }
-            latest.insert(record.id.clone(), hash);
-            true
-        }).cloned().collect();
+        let mut latest: std::collections::HashMap<_, _> = self
+            .read_latest()?
+            .into_iter()
+            .map(|r| (r.id.clone(), r.content_hash()))
+            .collect();
+        let changed: Vec<_> = records
+            .iter()
+            .filter(|record| {
+                let hash = record.content_hash();
+                if latest.get(&record.id) == Some(&hash) {
+                    return false;
+                }
+                latest.insert(record.id.clone(), hash);
+                true
+            })
+            .cloned()
+            .collect();
         self.write(&changed)?;
         Ok(changed.len())
     }
@@ -227,7 +261,11 @@ impl ParquetStore {
             return Ok(vec![]);
         }
         let want: std::collections::HashSet<&str> = ids.iter().copied().collect();
-        Ok(self.read_latest()?.into_iter().filter(|r| want.contains(r.id.as_str())).collect())
+        Ok(self
+            .read_latest()?
+            .into_iter()
+            .filter(|r| want.contains(r.id.as_str()))
+            .collect())
     }
 }
 
@@ -246,13 +284,21 @@ const BATCH_TS_FORMAT: &str = "%Y%m%d%H%M%S%9f";
 const LEGACY_BATCH_TS_FORMAT: &str = "%Y%m%d%H%M%S";
 
 fn ingested_at(path: &Path) -> DateTime<Utc> {
-    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
     let timestamp = stem.split('-').next().unwrap_or_default();
     [BATCH_TS_FORMAT, LEGACY_BATCH_TS_FORMAT]
         .iter()
         .find_map(|fmt| chrono::NaiveDateTime::parse_from_str(timestamp, fmt).ok())
         .map(|t| t.and_utc())
-        .or_else(|| fs::metadata(path).and_then(|m| m.modified()).ok().map(DateTime::<Utc>::from))
+        .or_else(|| {
+            fs::metadata(path)
+                .and_then(|m| m.modified())
+                .ok()
+                .map(DateTime::<Utc>::from)
+        })
         .unwrap_or(DateTime::<Utc>::UNIX_EPOCH)
 }
 
@@ -282,7 +328,9 @@ const fn kind_str(r: &Record) -> &'static str {
 
 fn walkdir(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
-    if !dir.exists() { return Ok(files); }
+    if !dir.exists() {
+        return Ok(files);
+    }
     for entry in fs::read_dir(dir)? {
         let path = entry?.path();
         if path.is_dir() {
@@ -297,26 +345,41 @@ fn walkdir(dir: &Path) -> Result<Vec<PathBuf>> {
 fn observed_at(path: &Path) -> DateTime<Utc> {
     let name = path.file_stem().unwrap_or_default().to_string_lossy();
     let timestamp = name.split('-').next().unwrap_or_default();
-    let Some(seconds) = timestamp.get(..14) else { return DateTime::<Utc>::UNIX_EPOCH };
+    let Some(seconds) = timestamp.get(..14) else {
+        return DateTime::<Utc>::UNIX_EPOCH;
+    };
     let Ok(time) = NaiveDateTime::parse_from_str(seconds, "%Y%m%d%H%M%S") else {
         return DateTime::<Utc>::UNIX_EPOCH;
     };
-    let nanos = timestamp.get(14..23).and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
-    DateTime::from_timestamp(time.and_utc().timestamp(), nanos).unwrap_or(DateTime::<Utc>::UNIX_EPOCH)
+    let nanos = timestamp
+        .get(14..23)
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(0);
+    DateTime::from_timestamp(time.and_utc().timestamp(), nanos)
+        .unwrap_or(DateTime::<Utc>::UNIX_EPOCH)
 }
 
 fn parse_list(value: &str) -> Vec<String> {
     // Read legacy comma-separated fields as well as lossless JSON arrays.
-    serde_json::from_str(value).unwrap_or_else(|_| value.split(',')
-        .filter(|item| !item.is_empty()).map(str::to_string).collect())
+    serde_json::from_str(value).unwrap_or_else(|_| {
+        value
+            .split(',')
+            .filter(|item| !item.is_empty())
+            .map(str::to_string)
+            .collect()
+    })
 }
 
 fn batch_to_records(batch: &RecordBatch) -> Vec<Record> {
     let get_str = |name: &str| -> Option<&StringArray> {
-        batch.column_by_name(name).and_then(|c| c.as_any().downcast_ref::<StringArray>())
+        batch
+            .column_by_name(name)
+            .and_then(|c| c.as_any().downcast_ref::<StringArray>())
     };
 
-    let Some(ids) = get_str("id") else { return vec![] };
+    let Some(ids) = get_str("id") else {
+        return vec![];
+    };
     let sources = get_str("source");
     let kinds = get_str("kind");
     let titles = get_str("title");
@@ -330,24 +393,27 @@ fn batch_to_records(batch: &RecordBatch) -> Vec<Record> {
     let entities = get_str("entities");
     let tags = get_str("tags");
 
-    (0..batch.num_rows()).map(|i| {
-        let s = |arr: Option<&StringArray>| arr.map(|a| a.value(i).to_string()).unwrap_or_default();
-        Record {
-            id: ids.value(i).to_string(),
-            source: parse_source(sources.map_or("slack", |a| a.value(i))),
-            kind: parse_kind(kinds.map_or("message", |a| a.value(i))),
-            title: s(titles),
-            content: s(contents),
-            author: s(authors),
-            participants: parse_list(&s(participants)),
-            created_at: parse_dt(&s(created_ats)),
-            updated_at: parse_dt(&s(updated_ats)),
-            url: s(urls),
-            thread_id: s(thread_ids),
-            entities: parse_list(&s(entities)),
-            tags: parse_list(&s(tags)),
-        }
-    }).collect()
+    (0..batch.num_rows())
+        .map(|i| {
+            let s =
+                |arr: Option<&StringArray>| arr.map(|a| a.value(i).to_string()).unwrap_or_default();
+            Record {
+                id: ids.value(i).to_string(),
+                source: parse_source(sources.map_or("slack", |a| a.value(i))),
+                kind: parse_kind(kinds.map_or("message", |a| a.value(i))),
+                title: s(titles),
+                content: s(contents),
+                author: s(authors),
+                participants: parse_list(&s(participants)),
+                created_at: parse_dt(&s(created_ats)),
+                updated_at: parse_dt(&s(updated_ats)),
+                url: s(urls),
+                thread_id: s(thread_ids),
+                entities: parse_list(&s(entities)),
+                tags: parse_list(&s(tags)),
+            }
+        })
+        .collect()
 }
 
 fn parse_source(s: &str) -> Source {
@@ -378,7 +444,6 @@ fn parse_dt(s: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(s).map_or_else(|_| Utc::now(), |dt| dt.with_timezone(&Utc))
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -390,7 +455,10 @@ mod tests {
             ingested_at(Path::new("slack/2026-09/20260925052021123456789.parquet")),
             at("2026-09-25T05:20:21.123456789Z")
         );
-        assert_eq!(ingested_at(Path::new("slack/2026-09/20260925052021.parquet")), at("2026-09-25T05:20:21Z"));
+        assert_eq!(
+            ingested_at(Path::new("slack/2026-09/20260925052021.parquet")),
+            at("2026-09-25T05:20:21Z")
+        );
     }
 
     #[test]

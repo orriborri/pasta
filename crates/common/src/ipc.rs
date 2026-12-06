@@ -19,13 +19,21 @@ pub fn socket_path() -> PathBuf {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum Command {
-    RerunNative { name: String },
+    RerunNative {
+        name: String,
+    },
     ForceFetch,
     Backfill,
     /// Request full state
     Sync,
     /// Search the history index
-    Search { query: String, source: Option<String>, participant: Option<String>, after: Option<String>, limit: Option<usize> },
+    Search {
+        query: String,
+        source: Option<String>,
+        participant: Option<String>,
+        after: Option<String>,
+        limit: Option<usize>,
+    },
 }
 
 /// Backend → TUI events
@@ -39,8 +47,12 @@ pub enum Event {
         people: Vec<Person>,
     },
     FetchComplete,
-    Flash { message: String },
-    SearchResults { results: Vec<SearchResultItem> },
+    Flash {
+        message: String,
+    },
+    SearchResults {
+        results: Vec<SearchResultItem>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

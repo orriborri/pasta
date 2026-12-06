@@ -5,22 +5,40 @@ use kb_storage::ParquetStore;
 struct TempStore(KbConfig);
 impl TempStore {
     fn new() -> Self {
-        let data_dir = std::env::temp_dir().join(format!("evidence-reliability-{}-{}",
-            std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let data_dir = std::env::temp_dir().join(format!(
+            "evidence-reliability-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         Self(KbConfig { data_dir })
     }
 }
 impl Drop for TempStore {
-    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0.data_dir); }
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0.data_dir);
+    }
 }
 
 fn record() -> Record {
     let time = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
-    Record { id: "vault-test".into(), source: Source::Vault, kind: Kind::Doc,
-        title: "Test".into(), content: format!("First\n\n{}\n\nLast", "Important middle fact. ".repeat(200)),
-        author: "Lastname, Firstname".into(), participants: vec!["Doe, Jane".into()],
-        created_at: time, updated_at: time, url: String::new(), thread_id: String::new(),
-        entities: vec!["person:Doe, Jane".into()], tags: vec!["one,two".into()] }
+    Record {
+        id: "vault-test".into(),
+        source: Source::Vault,
+        kind: Kind::Doc,
+        title: "Test".into(),
+        content: format!("First\n\n{}\n\nLast", "Important middle fact. ".repeat(200)),
+        author: "Lastname, Firstname".into(),
+        participants: vec!["Doe, Jane".into()],
+        created_at: time,
+        updated_at: time,
+        url: String::new(),
+        thread_id: String::new(),
+        entities: vec!["person:Doe, Jane".into()],
+        tags: vec!["one,two".into()],
+    }
 }
 
 #[test]

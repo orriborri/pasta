@@ -131,7 +131,10 @@ impl GraphStore {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
         for record in records {
-            tx.execute("DELETE FROM relations WHERE evidence_record_id = ?1", [&record.id])?;
+            tx.execute(
+                "DELETE FROM relations WHERE evidence_record_id = ?1",
+                [&record.id],
+            )?;
             for entity in &record.entities {
                 if let Ok(entity) = entity.parse::<EntityRef>() {
                     insert_entity(&tx, &entity)?;
@@ -236,9 +239,7 @@ impl GraphStore {
         let mut out = self.relations_by_subject(entity)?;
         out.extend(self.relations_by_object(entity)?);
         // Dedup by identity: subject+predicate+object+evidence+derivation.
-        out.sort_by(|a, b| {
-            incident_key(a).cmp(&incident_key(b))
-        });
+        out.sort_by(|a, b| incident_key(a).cmp(&incident_key(b)));
         out.dedup_by(|a, b| incident_key(a) == incident_key(b));
         Ok(out)
     }
@@ -264,7 +265,10 @@ impl GraphStore {
             |r| r.get(0),
         )?;
         drop(conn);
-        Ok((usize::try_from(out).unwrap_or(0), usize::try_from(incoming).unwrap_or(0)))
+        Ok((
+            usize::try_from(out).unwrap_or(0),
+            usize::try_from(incoming).unwrap_or(0),
+        ))
     }
 
     fn query_relations(&self, where_clause: &str, param: &str) -> Result<Vec<StoredRelation>> {
@@ -494,8 +498,20 @@ mod tests {
         // commit -> issue (commit subject), commit -> alice (commit subject).
         store
             .upsert(&[
-                rel(commit.clone(), RelationKind::References, issue.clone(), "git-repo-abc", Derivation::rule("mention:linear")),
-                rel(commit.clone(), RelationKind::AuthoredBy, person.clone(), "git-repo-abc", Derivation::Explicit),
+                rel(
+                    commit.clone(),
+                    RelationKind::References,
+                    issue.clone(),
+                    "git-repo-abc",
+                    Derivation::rule("mention:linear"),
+                ),
+                rel(
+                    commit.clone(),
+                    RelationKind::AuthoredBy,
+                    person.clone(),
+                    "git-repo-abc",
+                    Derivation::Explicit,
+                ),
             ])
             .unwrap();
 

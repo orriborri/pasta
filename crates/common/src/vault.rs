@@ -200,7 +200,11 @@ impl Task {
     /// for matching, not for locating the file on disk.
     #[must_use]
     pub fn file_name(&self) -> String {
-        self.path.file_name().unwrap_or_default().to_string_lossy().to_string()
+        self.path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string()
     }
 
     /// True when this task still needs approval before it counts as active work.
@@ -247,7 +251,12 @@ fn parse_tag_list(raw: &str) -> Vec<String> {
     raw.trim()
         .trim_matches(&['[', ']'] as &[char])
         .split(',')
-        .map(|s| s.trim().trim_matches('"').trim_start_matches('#').to_ascii_lowercase())
+        .map(|s| {
+            s.trim()
+                .trim_matches('"')
+                .trim_start_matches('#')
+                .to_ascii_lowercase()
+        })
         .filter(|s| !s.is_empty())
         .collect()
 }
@@ -256,7 +265,10 @@ fn parse_tag_list(raw: &str) -> Vec<String> {
 #[must_use]
 pub fn column_tag(content: &str) -> Option<String> {
     let tags = parse_tag_list(&note::value(content, "tags").unwrap_or_default());
-    COLUMN_TAGS.iter().find(|c| tags.iter().any(|t| t == *c)).map(|c| (*c).to_string())
+    COLUMN_TAGS
+        .iter()
+        .find(|c| tags.iter().any(|t| t == *c))
+        .map(|c| (*c).to_string())
 }
 
 /// Replace the task's column tag, leaving any non-column tags in place.
@@ -279,7 +291,10 @@ pub fn load_tasks() -> Vec<Task> {
 /// routed tasks are not silently hidden. Exposed separately from
 /// `load_tasks` so tests can point it at a scratch directory.
 fn load_tasks_from(dir: &Path) -> Vec<Task> {
-    let mut tasks: Vec<Task> = walk_md_files(dir).iter().filter_map(|p| parse_task(p)).collect();
+    let mut tasks: Vec<Task> = walk_md_files(dir)
+        .iter()
+        .filter_map(|p| parse_task(p))
+        .collect();
     tasks.sort_by(|a, b| a.priority.cmp(&b.priority));
     tasks
 }
@@ -313,14 +328,22 @@ fn parse_task(path: &Path) -> Option<Task> {
         project: get("project").replace("[[", "").replace("]]", ""),
         due: {
             let d = get("due");
-            if d.is_empty() { None } else { Some(d) }
+            if d.is_empty() {
+                None
+            } else {
+                Some(d)
+            }
         },
         path: path.to_path_buf(),
         id: get("id"),
         blocked_by,
         source_url: {
             let u = get("source_url");
-            if u.is_empty() { None } else { Some(u) }
+            if u.is_empty() {
+                None
+            } else {
+                Some(u)
+            }
         },
     })
 }
@@ -328,7 +351,9 @@ fn parse_task(path: &Path) -> Option<Task> {
 pub fn load_waiting() -> Vec<WaitingItem> {
     let layout = VaultLayout::new(Path::new(vault_path()));
     let path = layout.waiting();
-    let Ok(content) = fs::read_to_string(&path) else { return vec![] };
+    let Ok(content) = fs::read_to_string(&path) else {
+        return vec![];
+    };
 
     content
         .lines()
@@ -359,7 +384,9 @@ fn rewrite_status(task: &Task, new_status: &str) {
 }
 
 fn rewrite_frontmatter(task: &Task, key: &str, value: &str) {
-    let Ok(content) = fs::read_to_string(&task.path) else { return };
+    let Ok(content) = fs::read_to_string(&task.path) else {
+        return;
+    };
     fs::write(&task.path, note::set(&content, key, value)).ok();
 }
 
@@ -399,7 +426,8 @@ mod tests {
 
     impl ScratchDir {
         fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!("pasta-vault-test-{name}-{}", std::process::id()));
+            let dir = std::env::temp_dir()
+                .join(format!("pasta-vault-test-{name}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(&dir).unwrap();
             Self(dir)
@@ -416,7 +444,8 @@ mod tests {
         }
     }
 
-    const TASK_MD: &str = "---\ntitle: Subfolder task\nstatus: open\npriority: today\nid: t-1\n---\nBody\n";
+    const TASK_MD: &str =
+        "---\ntitle: Subfolder task\nstatus: open\npriority: today\nid: t-1\n---\nBody\n";
 
     #[test]
     fn load_tasks_finds_files_in_initiative_subfolders() {
@@ -429,9 +458,17 @@ mod tests {
 
         let tasks = load_tasks_from(&tasks_dir);
 
-        assert_eq!(tasks.len(), 2, "both the top-level and the routed task must appear");
-        assert!(tasks.iter().any(|t| t.path == sub_dir.join("routed-task.md")));
-        assert!(tasks.iter().any(|t| t.path == tasks_dir.join("top-level-task.md")));
+        assert_eq!(
+            tasks.len(),
+            2,
+            "both the top-level and the routed task must appear"
+        );
+        assert!(tasks
+            .iter()
+            .any(|t| t.path == sub_dir.join("routed-task.md")));
+        assert!(tasks
+            .iter()
+            .any(|t| t.path == tasks_dir.join("top-level-task.md")));
     }
 
     #[test]
@@ -448,7 +485,10 @@ mod tests {
         close_task(&task);
 
         let updated = fs::read_to_string(&task_path).unwrap();
-        assert!(updated.contains("status: done"), "status must be updated at the real path: {updated}");
+        assert!(
+            updated.contains("status: done"),
+            "status must be updated at the real path: {updated}"
+        );
         // No file should have been created anywhere else, e.g. at the top
         // level of the task directory.
         assert!(!scratch.path().join("Tasks").join("routed-task.md").exists());
@@ -470,7 +510,10 @@ mod tests {
         approve_task(&task);
 
         let updated = fs::read_to_string(&task_path).unwrap();
-        assert!(updated.contains("status: open"), "approval must land at the real path: {updated}");
+        assert!(
+            updated.contains("status: open"),
+            "approval must land at the real path: {updated}"
+        );
     }
 
     #[test]
@@ -494,9 +537,21 @@ mod tests {
         fs::rename(&before_path, &after_path).unwrap();
 
         let after = load_tasks_from(&tasks_dir);
-        assert_eq!(after.len(), 2, "routing into a subfolder must not change the task count");
-        assert!(after.iter().any(|t| t.path == after_path), "routed task now loads from its subfolder path");
-        assert!(after.iter().any(|t| t.path == tasks_dir.join("stays-put.md")), "the untouched task still loads");
+        assert_eq!(
+            after.len(),
+            2,
+            "routing into a subfolder must not change the task count"
+        );
+        assert!(
+            after.iter().any(|t| t.path == after_path),
+            "routed task now loads from its subfolder path"
+        );
+        assert!(
+            after
+                .iter()
+                .any(|t| t.path == tasks_dir.join("stays-put.md")),
+            "the untouched task still loads"
+        );
     }
     // --- VaultLayout Red Phase Tests (expecting implementation) ---
 
@@ -506,7 +561,7 @@ mod tests {
         // Create a scratch vault with all directories
         let scratch = ScratchDir::new("vault_layout");
         let vault_path = scratch.path();
-        
+
         // Create all required directories
         fs::create_dir_all(vault_path.join("Tasks")).unwrap();
         fs::create_dir_all(vault_path.join("0. Inbox")).unwrap();
@@ -528,7 +583,7 @@ mod tests {
         fs::create_dir_all(vault_path.join("Tasks")).unwrap();
 
         let layout = VaultLayout::new(vault_path);
-        
+
         let tasks_path = layout.tasks();
         assert_eq!(tasks_path, vault_path.join("Tasks"));
     }
@@ -541,7 +596,7 @@ mod tests {
         fs::create_dir_all(vault_path.join("0. Inbox")).unwrap();
 
         let layout = VaultLayout::new(vault_path);
-        
+
         let inbox_path = layout.inbox();
         assert_eq!(inbox_path, vault_path.join("0. Inbox"));
     }
@@ -554,7 +609,7 @@ mod tests {
         fs::create_dir_all(vault_path.join("4. Archive")).unwrap();
 
         let layout = VaultLayout::new(vault_path);
-        
+
         let archive_path = layout.archive();
         assert_eq!(archive_path, vault_path.join("4. Archive"));
     }
@@ -567,7 +622,7 @@ mod tests {
         fs::create_dir_all(vault_path.join("1. Projects")).unwrap();
 
         let layout = VaultLayout::new(vault_path);
-        
+
         let projects_path = layout.projects();
         assert_eq!(projects_path, vault_path.join("1. Projects"));
     }
@@ -580,7 +635,7 @@ mod tests {
         fs::create_dir_all(vault_path.join("2. Areas")).unwrap();
 
         let layout = VaultLayout::new(vault_path);
-        
+
         let areas_path = layout.areas();
         assert_eq!(areas_path, vault_path.join("2. Areas"));
     }
@@ -593,7 +648,7 @@ mod tests {
         fs::create_dir_all(vault_path.join("3. Resources")).unwrap();
 
         let layout = VaultLayout::new(vault_path);
-        
+
         let resources_path = layout.resources();
         assert_eq!(resources_path, vault_path.join("3. Resources"));
     }
@@ -606,11 +661,13 @@ mod tests {
         fs::create_dir_all(vault_path.join(".feeds")).unwrap();
 
         let layout = VaultLayout::new(vault_path);
-        
+
         let feeds_path = layout.feeds();
         assert_eq!(feeds_path, vault_path.join(".feeds"));
         // Ensure it's not a hardcoded absolute path
-        assert!(!feeds_path.to_string_lossy().contains("/home/orre/Obsidian/Readpeak/.feeds"));
+        assert!(!feeds_path
+            .to_string_lossy()
+            .contains("/home/orre/Obsidian/Readpeak/.feeds"));
     }
 
     /// A missing vault directory emits a warning (rather than silently
@@ -654,7 +711,7 @@ mod tests {
         fs::create_dir_all(vault_path.join(".feeds")).unwrap();
 
         let layout = VaultLayout::new(vault_path);
-        
+
         // All methods should use the same base path
         assert_eq!(layout.tasks().parent(), Some(vault_path));
         assert_eq!(layout.feeds().parent(), Some(vault_path));
@@ -683,9 +740,19 @@ mod tests {
         let doc = "---\ntags: [later, project]\n---\nbody\n";
         let out = set_column_tag(doc, "today");
         let tags = parse_tag_list(&note::value(&out, "tags").expect("tags present"));
-        assert_eq!(column_tag(&out), Some("today".to_string()), "new column active");
-        assert!(!tags.contains(&"later".to_string()), "previous column tag replaced");
-        assert!(tags.contains(&"project".to_string()), "non-column tag survives");
+        assert_eq!(
+            column_tag(&out),
+            Some("today".to_string()),
+            "new column active"
+        );
+        assert!(
+            !tags.contains(&"later".to_string()),
+            "previous column tag replaced"
+        );
+        assert!(
+            tags.contains(&"project".to_string()),
+            "non-column tag survives"
+        );
     }
 
     #[test]
@@ -694,16 +761,34 @@ mod tests {
         let dir = scratch.path();
 
         let open_path = dir.join("open.md");
-        fs::write(&open_path, "---\ntitle: Open one\nstatus: open\n---\nbody\n").unwrap();
+        fs::write(
+            &open_path,
+            "---\ntitle: Open one\nstatus: open\n---\nbody\n",
+        )
+        .unwrap();
         assert!(parse_task(&open_path).is_some(), "open task must parse");
 
         let done_path = dir.join("done.md");
-        fs::write(&done_path, "---\ntitle: Done one\nstatus: done\n---\nbody\n").unwrap();
-        assert!(parse_task(&done_path).is_none(), "done task must be filtered out");
+        fs::write(
+            &done_path,
+            "---\ntitle: Done one\nstatus: done\n---\nbody\n",
+        )
+        .unwrap();
+        assert!(
+            parse_task(&done_path).is_none(),
+            "done task must be filtered out"
+        );
 
         let rejected_path = dir.join("rejected.md");
-        fs::write(&rejected_path, "---\ntitle: Rejected one\nstatus: rejected\n---\nbody\n").unwrap();
-        assert!(parse_task(&rejected_path).is_none(), "rejected task must be filtered out");
+        fs::write(
+            &rejected_path,
+            "---\ntitle: Rejected one\nstatus: rejected\n---\nbody\n",
+        )
+        .unwrap();
+        assert!(
+            parse_task(&rejected_path).is_none(),
+            "rejected task must be filtered out"
+        );
     }
 
     /// A task whose body holds `status:` and `priority:` lines, which must never be touched.
@@ -752,12 +837,19 @@ mod tests {
     #[test]
     fn update_task_priority_inserts_a_missing_priority_inside_the_frontmatter() {
         let scratch = ScratchDir::new("insert_priority");
-        let task = write_task(scratch.path(), "nopri.md", "---\ntitle: No priority\nstatus: open\n---\nstatus: maybe\n");
+        let task = write_task(
+            scratch.path(),
+            "nopri.md",
+            "---\ntitle: No priority\nstatus: open\n---\nstatus: maybe\n",
+        );
 
         update_task_priority(&task, "today");
 
         let out = fs::read_to_string(&task.path).unwrap();
-        assert_eq!(out, "---\ntitle: No priority\nstatus: open\npriority: today\n---\nstatus: maybe\n");
+        assert_eq!(
+            out,
+            "---\ntitle: No priority\nstatus: open\npriority: today\n---\nstatus: maybe\n"
+        );
     }
 }
 
@@ -766,7 +858,9 @@ mod tests {
 #[must_use]
 pub fn walk_md_files(dir: &Path) -> Vec<std::path::PathBuf> {
     let mut files = Vec::new();
-    let Ok(entries) = fs::read_dir(dir) else { return files };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return files;
+    };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
@@ -781,18 +875,23 @@ pub fn walk_md_files(dir: &Path) -> Vec<std::path::PathBuf> {
     files
 }
 
-
 pub fn load_feeds() -> Vec<Feed> {
     let layout = VaultLayout::new(Path::new(vault_path()));
     let dir = layout.feeds();
-    let Ok(entries) = fs::read_dir(&dir) else { return vec![] };
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return vec![];
+    };
     let mut feeds: Vec<Feed> = entries
         .flatten()
         .filter(|e| e.path().extension().is_some_and(|x| x == "md"))
         .filter_map(|e| {
             let content = fs::read_to_string(e.path()).ok()?;
             let (source, fetched, body) = parse_feed_frontmatter(&content);
-            Some(Feed { source, fetched, body })
+            Some(Feed {
+                source,
+                fetched,
+                body,
+            })
         })
         .collect();
     feeds.sort_by(|a, b| b.fetched.cmp(&a.fetched));
@@ -805,9 +904,15 @@ pub fn load_people() -> Vec<Person> {
 
     for w in load_waiting() {
         let name = w.person.trim().to_string();
-        if name.is_empty() { continue; }
+        if name.is_empty() {
+            continue;
+        }
         let entry = people.entry(name.clone()).or_insert_with(|| Person {
-            name: name.clone(), has_file: false, waiting_on: vec![], tasks: vec![], identifiers: vec![],
+            name: name.clone(),
+            has_file: false,
+            waiting_on: vec![],
+            tasks: vec![],
+            identifiers: vec![],
         });
         entry.waiting_on.push(w.item);
     }
@@ -823,7 +928,11 @@ pub fn load_people() -> Vec<Person> {
                         let name = name.replace("[[People/", "").replace("]]", "");
                         if !name.is_empty() {
                             let entry = people.entry(name.clone()).or_insert_with(|| Person {
-                                name: name.clone(), has_file: false, waiting_on: vec![], tasks: vec![], identifiers: vec![],
+                                name: name.clone(),
+                                has_file: false,
+                                waiting_on: vec![],
+                                tasks: vec![],
+                                identifiers: vec![],
                             });
                             entry.tasks.push(title);
                         }
@@ -838,10 +947,20 @@ pub fn load_people() -> Vec<Person> {
         for entry in entries.flatten() {
             let path = entry.path();
             if path.extension().is_some_and(|e| e == "md") {
-                let name = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
-                if name == "Me" { continue; }
+                let name = path
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string();
+                if name == "Me" {
+                    continue;
+                }
                 let person = people.entry(name.clone()).or_insert_with(|| Person {
-                    name: name.clone(), has_file: false, waiting_on: vec![], tasks: vec![], identifiers: vec![],
+                    name: name.clone(),
+                    has_file: false,
+                    waiting_on: vec![],
+                    tasks: vec![],
+                    identifiers: vec![],
                 });
                 person.has_file = true;
                 if let Ok(content) = fs::read_to_string(&path) {
@@ -856,7 +975,12 @@ pub fn load_people() -> Vec<Person> {
     }
 
     let mut result: Vec<Person> = people.into_values().collect();
-    result.sort_by(|a, b| b.waiting_on.len().cmp(&a.waiting_on.len()).then(a.name.cmp(&b.name)));
+    result.sort_by(|a, b| {
+        b.waiting_on
+            .len()
+            .cmp(&a.waiting_on.len())
+            .then(a.name.cmp(&b.name))
+    });
     result
 }
 
@@ -898,4 +1022,3 @@ pub fn save_triage_patterns(patterns: &[TriagePattern]) {
         fs::write(path, json).ok();
     }
 }
-

@@ -22,9 +22,11 @@ impl Default for SlackFetcher {
 impl SlackFetcher {
     #[must_use]
     pub fn new() -> Self {
-        let bin = std::env::var("SLACK_API_PATH")
-            .unwrap_or_else(|_| DEFAULT_SLACK_API.to_string());
-        Self { slack_api: bin, lookback_days: 30 }
+        let bin = std::env::var("SLACK_API_PATH").unwrap_or_else(|_| DEFAULT_SLACK_API.to_string());
+        Self {
+            slack_api: bin,
+            lookback_days: 30,
+        }
     }
 
     #[must_use]
@@ -46,7 +48,9 @@ impl SlackFetcher {
             let convs = self.list_convs("im", 50).await?;
             info!(count = convs.len(), "checking slack DMs for new messages");
             for conv in &convs {
-                let oldest = state.cursor(&conv.id).unwrap_or_else(|| fallback_oldest.clone());
+                let oldest = state
+                    .cursor(&conv.id)
+                    .unwrap_or_else(|| fallback_oldest.clone());
                 let msgs = self.fetch_history(&conv.id, &oldest).await?;
                 if !msgs.is_empty() {
                     let first_ts = msgs.first().and_then(|m| m.ts.as_deref()).unwrap_or("");
@@ -63,12 +67,19 @@ impl SlackFetcher {
 
         // Fetch channels
         {
-            let convs = self.list_convs("public_channel,private_channel", 100).await?;
-            info!(count = convs.len(), "checking slack channels for new messages");
+            let convs = self
+                .list_convs("public_channel,private_channel", 100)
+                .await?;
+            info!(
+                count = convs.len(),
+                "checking slack channels for new messages"
+            );
             let mut fetched_count = 0;
             for conv in &convs {
                 let ch_name = conv.name.as_deref().unwrap_or("unknown");
-                let oldest = state.cursor(&conv.id).unwrap_or_else(|| fallback_oldest.clone());
+                let oldest = state
+                    .cursor(&conv.id)
+                    .unwrap_or_else(|| fallback_oldest.clone());
                 let msgs = self.fetch_history(&conv.id, &oldest).await?;
                 if !msgs.is_empty() {
                     fetched_count += 1;
@@ -81,7 +92,11 @@ impl SlackFetcher {
                     }
                 }
             }
-            info!(channels_with_new = fetched_count, total_checked = convs.len(), "channels done");
+            info!(
+                channels_with_new = fetched_count,
+                total_checked = convs.len(),
+                "channels done"
+            );
         }
 
         // Resolve user IDs to names in bulk
@@ -95,17 +110,35 @@ impl SlackFetcher {
         let mut channels = Vec::new();
         let mut cursor = String::new();
         loop {
-            let mut args = vec!["conversations.list".to_string(), format!("types={types}"),
-                format!("limit={limit}"), "exclude_archived=true".to_string()];
-            if !cursor.is_empty() { args.push(format!("cursor={cursor}")); }
+            let mut args = vec![
+                "conversations.list".to_string(),
+                format!("types={types}"),
+                format!("limit={limit}"),
+                "exclude_archived=true".to_string(),
+            ];
+            if !cursor.is_empty() {
+                args.push(format!("cursor={cursor}"));
+            }
             let refs: Vec<_> = args.iter().map(String::as_str).collect();
-            let json = self.run_cmd(&refs).await.ok_or_else(|| anyhow::anyhow!("Slack conversation listing failed"))?;
+            let json = self
+                .run_cmd(&refs)
+                .await
+                .ok_or_else(|| anyhow::anyhow!("Slack conversation listing failed"))?;
             let response: ConvListResp = serde_json::from_str(&json)?;
-            if !response.ok { anyhow::bail!("Slack conversation listing returned an error"); }
+            if !response.ok {
+                anyhow::bail!("Slack conversation listing returned an error");
+            }
             channels.extend(response.channels.unwrap_or_default());
-            let next = response.response_metadata.and_then(|meta| meta.next_cursor).unwrap_or_default();
-            if next.is_empty() { break; }
-            if next == cursor { anyhow::bail!("Slack listing repeated its pagination cursor"); }
+            let next = response
+                .response_metadata
+                .and_then(|meta| meta.next_cursor)
+                .unwrap_or_default();
+            if next.is_empty() {
+                break;
+            }
+            if next == cursor {
+                anyhow::bail!("Slack listing repeated its pagination cursor");
+            }
             cursor = next;
         }
         Ok(channels)
@@ -115,19 +148,45 @@ impl SlackFetcher {
         let mut all = Vec::new();
         let mut cursor = String::new();
         loop {
-            let mut args = vec!["conversations.history".to_string(), format!("channel={channel}"),
-                format!("oldest={oldest}"), "limit=200".to_string()];
-            if !cursor.is_empty() { args.push(format!("cursor={cursor}")); }
+            let mut args = vec![
+                "conversations.history".to_string(),
+                format!("channel={channel}"),
+                format!("oldest={oldest}"),
+                "limit=200".to_string(),
+            ];
+            if !cursor.is_empty() {
+                args.push(format!("cursor={cursor}"));
+            }
             let refs: Vec<_> = args.iter().map(String::as_str).collect();
-            let json = self.run_cmd(&refs).await.ok_or_else(|| anyhow::anyhow!("Slack history fetch failed for {channel}"))?;
+            let json = self
+                .run_cmd(&refs)
+                .await
+                .ok_or_else(|| anyhow::anyhow!("Slack history fetch failed for {channel}"))?;
             let response: HistResp = serde_json::from_str(&json)?;
-            if !response.ok { anyhow::bail!("Slack history returned an error for {channel}"); }
-            all.extend(response.messages.unwrap_or_default().into_iter().map(|message| SlackMsg {
-                ts: message.ts, author: message.user.unwrap_or_default(), text: message.text.unwrap_or_default(),
-            }));
-            if !response.has_more.unwrap_or(false) { break; }
-            let next = response.response_metadata.and_then(|meta| meta.next_cursor).unwrap_or_default();
-            if next.is_empty() || next == cursor { anyhow::bail!("Slack history has more messages without a new cursor"); }
+            if !response.ok {
+                anyhow::bail!("Slack history returned an error for {channel}");
+            }
+            all.extend(
+                response
+                    .messages
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|message| SlackMsg {
+                        ts: message.ts,
+                        author: message.user.unwrap_or_default(),
+                        text: message.text.unwrap_or_default(),
+                    }),
+            );
+            if !response.has_more.unwrap_or(false) {
+                break;
+            }
+            let next = response
+                .response_metadata
+                .and_then(|meta| meta.next_cursor)
+                .unwrap_or_default();
+            if next.is_empty() || next == cursor {
+                anyhow::bail!("Slack history has more messages without a new cursor");
+            }
             cursor = next;
             tokio::time::sleep(tokio::time::Duration::from_millis(1200)).await;
         }
@@ -139,7 +198,8 @@ impl SlackFetcher {
     async fn resolve_authors(&self, records: &mut [Record]) {
         let mut cache: HashMap<String, String> = HashMap::new();
         // Collect unique user IDs that look like Slack UIDs
-        let uids: Vec<String> = records.iter()
+        let uids: Vec<String> = records
+            .iter()
             .map(|r| r.author.clone())
             .filter(|a| a.starts_with('U') && a.len() > 5)
             .collect::<std::collections::HashSet<_>>()
@@ -147,11 +207,16 @@ impl SlackFetcher {
             .collect();
 
         for uid in &uids {
-            let name = self.run_cmd(&["users.info", &format!("user={uid}")])
+            let name = self
+                .run_cmd(&["users.info", &format!("user={uid}")])
                 .await
                 .and_then(|j| serde_json::from_str::<UserResp>(&j).ok())
                 .and_then(|r| if r.ok { r.user } else { None })
-                .and_then(|u| u.profile.and_then(|p| p.display_name.filter(|n| !n.is_empty())).or(u.real_name))
+                .and_then(|u| {
+                    u.profile
+                        .and_then(|p| p.display_name.filter(|n| !n.is_empty()))
+                        .or(u.real_name)
+                })
                 .unwrap_or_else(|| uid.clone());
             cache.insert(uid.clone(), name);
         }
@@ -174,7 +239,9 @@ impl SlackFetcher {
                 .ok()?;
             if output.status.success() {
                 let body = String::from_utf8_lossy(&output.stdout).to_string();
-                if body.contains("\"error\":\"ratelimited\"") || body.contains("\"error\":\"rate_limited\"") {
+                if body.contains("\"error\":\"ratelimited\"")
+                    || body.contains("\"error\":\"rate_limited\"")
+                {
                     let wait = (attempt + 1) * 5;
                     tracing::warn!(attempt, wait_secs = wait, "slack rate limited, retrying");
                     tokio::time::sleep(tokio::time::Duration::from_secs(wait)).await;
@@ -186,7 +253,11 @@ impl SlackFetcher {
             let stderr = String::from_utf8_lossy(&output.stderr);
             if stderr.contains("429") || stderr.contains("rate") {
                 let wait = (attempt + 1) * 5;
-                tracing::warn!(attempt, wait_secs = wait, "slack rate limited (stderr), retrying");
+                tracing::warn!(
+                    attempt,
+                    wait_secs = wait,
+                    "slack rate limited (stderr), retrying"
+                );
                 tokio::time::sleep(tokio::time::Duration::from_secs(wait)).await;
                 continue;
             }
@@ -222,7 +293,9 @@ fn ts_to_datetime(ts: &str) -> DateTime<Utc> {
     let secs: f64 = ts.parse().unwrap_or(0.0);
     #[allow(clippy::cast_possible_truncation)]
     let secs_i64 = secs as i64;
-    Utc.timestamp_opt(secs_i64, 0).single().unwrap_or_else(Utc::now)
+    Utc.timestamp_opt(secs_i64, 0)
+        .single()
+        .unwrap_or_else(Utc::now)
 }
 
 fn oldest_ts(days: i64) -> String {
@@ -233,21 +306,48 @@ fn oldest_ts(days: i64) -> String {
 // --- Slack API response types ---
 
 #[derive(Deserialize)]
-struct ConvListResp { ok: bool, channels: Option<Vec<Conv>>, response_metadata: Option<RespMeta> }
+struct ConvListResp {
+    ok: bool,
+    channels: Option<Vec<Conv>>,
+    response_metadata: Option<RespMeta>,
+}
 #[derive(Deserialize)]
-struct Conv { id: String, user: Option<String>, name: Option<String> }
+struct Conv {
+    id: String,
+    user: Option<String>,
+    name: Option<String>,
+}
 #[derive(Deserialize)]
-struct HistResp { ok: bool, messages: Option<Vec<RawMsg>>, has_more: Option<bool>, response_metadata: Option<RespMeta> }
+struct HistResp {
+    ok: bool,
+    messages: Option<Vec<RawMsg>>,
+    has_more: Option<bool>,
+    response_metadata: Option<RespMeta>,
+}
 #[derive(Deserialize)]
-struct RespMeta { next_cursor: Option<String> }
+struct RespMeta {
+    next_cursor: Option<String>,
+}
 #[derive(Deserialize)]
-struct RawMsg { user: Option<String>, text: Option<String>, ts: Option<String> }
+struct RawMsg {
+    user: Option<String>,
+    text: Option<String>,
+    ts: Option<String>,
+}
 #[derive(Deserialize)]
-struct UserResp { ok: bool, user: Option<UserInfo> }
+struct UserResp {
+    ok: bool,
+    user: Option<UserInfo>,
+}
 #[derive(Deserialize)]
-struct UserInfo { real_name: Option<String>, profile: Option<Profile> }
+struct UserInfo {
+    real_name: Option<String>,
+    profile: Option<Profile>,
+}
 #[derive(Deserialize)]
-struct Profile { display_name: Option<String> }
+struct Profile {
+    display_name: Option<String>,
+}
 
 struct SlackMsg {
     ts: Option<String>,

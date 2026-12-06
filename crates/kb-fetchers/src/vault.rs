@@ -11,7 +11,9 @@ pub struct VaultFetcher {
 
 impl VaultFetcher {
     pub fn new(vault_path: impl Into<PathBuf>) -> Self {
-        Self { vault_path: vault_path.into() }
+        Self {
+            vault_path: vault_path.into(),
+        }
     }
 
     /// Read Tasks/ and key vault folders into Records.
@@ -81,29 +83,35 @@ impl VaultFetcher {
 
     fn file_to_record(&self, path: &Path, tag: &str) -> Option<Record> {
         let content = fs::read_to_string(path).ok()?;
-        if content.trim().is_empty()
-            || pasta_common::note::has_value(&content, "llm_wiki", "1")
-        {
+        if content.trim().is_empty() || pasta_common::note::has_value(&content, "llm_wiki", "1") {
             return None;
         }
 
         let stem = path.file_stem()?.to_string_lossy().to_string();
         // Use the relative path, not the basename: separate folders can contain
         // identically named notes. Retain readable IDs without slug collisions.
-        let relative = path.strip_prefix(&self.vault_path).ok()?.to_string_lossy()
+        let relative = path
+            .strip_prefix(&self.vault_path)
+            .ok()?
+            .to_string_lossy()
             .replace(std::path::MAIN_SEPARATOR, "/");
         // Citation IDs must not contain whitespace or Markdown delimiters.
-        let encoded: String = relative.bytes().map(|byte| {
-            if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'_' | b'.') {
-                char::from(byte).to_string()
-            } else {
-                format!("%{byte:02X}")
-            }
-        }).collect();
+        let encoded: String = relative
+            .bytes()
+            .map(|byte| {
+                if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'_' | b'.') {
+                    char::from(byte).to_string()
+                } else {
+                    format!("%{byte:02X}")
+                }
+            })
+            .collect();
         let id = Record::make_id(Source::Vault, &encoded);
 
-        let modified = fs::metadata(path).ok()
-            .and_then(|m| m.modified().ok()).map_or_else(Utc::now, DateTime::<Utc>::from);
+        let modified = fs::metadata(path)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .map_or_else(Utc::now, DateTime::<Utc>::from);
 
         Some(Record {
             id,
@@ -125,7 +133,9 @@ impl VaultFetcher {
 
 fn walk_md(dir: &Path) -> Vec<PathBuf> {
     fn walk(dir: &Path, files: &mut Vec<PathBuf>) {
-        let Ok(entries) = fs::read_dir(dir) else { return };
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
         for entry in entries.flatten() {
             let path = entry.path();
             if path.is_dir() {
@@ -139,7 +149,6 @@ fn walk_md(dir: &Path) -> Vec<PathBuf> {
     walk(dir, &mut files);
     files
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -165,8 +174,16 @@ mod tests {
         for folder in ["1. Projects", "2. Areas", "3. Resources"] {
             let root = dir.join(folder);
             fs::create_dir_all(&root).unwrap();
-            fs::write(root.join("generated.md"), "---\nllm_wiki: 1\n---\nDerived prose").unwrap();
-            fs::write(root.join("manual.md"), "---\nstatus: active\n---\nOriginal note\nllm_wiki: 1").unwrap();
+            fs::write(
+                root.join("generated.md"),
+                "---\nllm_wiki: 1\n---\nDerived prose",
+            )
+            .unwrap();
+            fs::write(
+                root.join("manual.md"),
+                "---\nstatus: active\n---\nOriginal note\nllm_wiki: 1",
+            )
+            .unwrap();
         }
         let records = VaultFetcher::new(&dir).fetch().unwrap();
         assert_eq!(records.len(), 3);

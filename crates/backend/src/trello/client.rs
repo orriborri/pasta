@@ -71,10 +71,13 @@ impl TrelloClient {
     /// Returns an error if the request fails or the board is not accessible.
     pub async fn lists(&self) -> anyhow::Result<Vec<List>> {
         let url = format!("{API}/boards/{}/lists", self.board);
-        let resp = self.http.get(url)
+        let resp = self
+            .http
+            .get(url)
             .query(&self.auth())
             .query(&[("fields", "name"), ("filter", "open")])
-            .send().await?;
+            .send()
+            .await?;
         Ok(check(resp).await?.json().await?)
     }
 
@@ -83,10 +86,17 @@ impl TrelloClient {
     /// # Errors
     /// Returns an error if the request fails.
     pub async fn create_list(&self, name: &str) -> anyhow::Result<List> {
-        let resp = self.http.post(format!("{API}/lists"))
+        let resp = self
+            .http
+            .post(format!("{API}/lists"))
             .query(&self.auth())
-            .query(&[("idBoard", self.board.as_str()), ("name", name), ("pos", "bottom")])
-            .send().await?;
+            .query(&[
+                ("idBoard", self.board.as_str()),
+                ("name", name),
+                ("pos", "bottom"),
+            ])
+            .send()
+            .await?;
         Ok(check(resp).await?.json().await?)
     }
 
@@ -96,10 +106,13 @@ impl TrelloClient {
     /// Returns an error if the request fails.
     pub async fn cards(&self) -> anyhow::Result<Vec<Card>> {
         let url = format!("{API}/boards/{}/cards", self.board);
-        let resp = self.http.get(url)
+        let resp = self
+            .http
+            .get(url)
             .query(&self.auth())
             .query(&[("filter", "all"), ("fields", "name,desc,idList,closed")])
-            .send().await?;
+            .send()
+            .await?;
         Ok(check(resp).await?.json().await?)
     }
 
@@ -108,10 +121,18 @@ impl TrelloClient {
     /// # Errors
     /// Returns an error if the request fails.
     pub async fn create_card(&self, list_id: &str, name: &str, desc: &str) -> anyhow::Result<Card> {
-        let resp = self.http.post(format!("{API}/cards"))
+        let resp = self
+            .http
+            .post(format!("{API}/cards"))
             .query(&self.auth())
-            .query(&[("idList", list_id), ("name", name), ("desc", desc), ("pos", "top")])
-            .send().await?;
+            .query(&[
+                ("idList", list_id),
+                ("name", name),
+                ("desc", desc),
+                ("pos", "top"),
+            ])
+            .send()
+            .await?;
         Ok(check(resp).await?.json().await?)
     }
 
@@ -120,10 +141,13 @@ impl TrelloClient {
     /// # Errors
     /// Returns an error if the request fails.
     pub async fn move_card(&self, card_id: &str, list_id: &str) -> anyhow::Result<()> {
-        let resp = self.http.put(format!("{API}/cards/{card_id}"))
+        let resp = self
+            .http
+            .put(format!("{API}/cards/{card_id}"))
             .query(&self.auth())
             .query(&[("idList", list_id)])
-            .send().await?;
+            .send()
+            .await?;
         check(resp).await.map(|_| ())
     }
 
@@ -132,10 +156,13 @@ impl TrelloClient {
     /// # Errors
     /// Returns an error if the request fails.
     pub async fn archive_card(&self, card_id: &str) -> anyhow::Result<()> {
-        let resp = self.http.put(format!("{API}/cards/{card_id}"))
+        let resp = self
+            .http
+            .put(format!("{API}/cards/{card_id}"))
             .query(&self.auth())
             .query(&[("closed", "true")])
-            .send().await?;
+            .send()
+            .await?;
         check(resp).await.map(|_| ())
     }
 }

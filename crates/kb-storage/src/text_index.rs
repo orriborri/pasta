@@ -3,7 +3,7 @@ use kb_core::KbConfig;
 use std::fs;
 use tantivy::collector::TopDocs;
 use tantivy::query::QueryParser;
-use tantivy::schema::{Field, Value, TantivyDocument, Schema, STRING, STORED, TEXT};
+use tantivy::schema::{Field, Schema, TantivyDocument, Value, STORED, STRING, TEXT};
 use tantivy::{doc, Index, IndexReader, IndexWriter, ReloadPolicy};
 
 pub struct TextIndex {
@@ -48,7 +48,8 @@ impl TextIndex {
             Index::create_in_dir(&dir, schema)?
         };
 
-        let reader = index.reader_builder()
+        let reader = index
+            .reader_builder()
             .reload_policy(ReloadPolicy::OnCommitWithDelay)
             .try_into()?;
 
@@ -63,7 +64,17 @@ impl TextIndex {
         let f_created_at = schema.get_field("created_at").unwrap();
         let f_url = schema.get_field("url").ok();
 
-        Ok(Self { index, reader, f_id, f_source, f_title, f_content, f_author, f_created_at, f_url })
+        Ok(Self {
+            index,
+            reader,
+            f_id,
+            f_source,
+            f_title,
+            f_content,
+            f_author,
+            f_created_at,
+            f_url,
+        })
     }
 
     /// Delete all docs and recreate a fresh index.
@@ -113,7 +124,9 @@ impl TextIndex {
     /// # Errors
     /// Returns an error if the writer cannot commit.
     pub fn remove_ids(&self, ids: &[String]) -> Result<()> {
-        if ids.is_empty() { return Ok(()); }
+        if ids.is_empty() {
+            return Ok(());
+        }
         let mut writer: IndexWriter = self.index.writer(50_000_000)?;
         for id in ids {
             writer.delete_term(tantivy::Term::from_field_text(self.f_id, id));
@@ -137,11 +150,15 @@ impl TextIndex {
         self.reader.reload()?;
         let searcher = self.reader.searcher();
 
-        let mut query_parser = QueryParser::for_index(&self.index, vec![self.f_title, self.f_content, self.f_author]);
+        let mut query_parser = QueryParser::for_index(
+            &self.index,
+            vec![self.f_title, self.f_content, self.f_author],
+        );
         query_parser.set_conjunction_by_default();
 
         // Sanitize: strip characters that trigger Tantivy grammar panics
-        let safe_query: String = query_str.chars()
+        let safe_query: String = query_str
+            .chars()
             .filter(|c| !matches!(c, ':' | '(' | ')' | '{' | '}' | '[' | ']' | '!' | '^' | '~'))
             .collect();
         let safe_query = safe_query.trim();
@@ -152,11 +169,13 @@ impl TextIndex {
         // If query has multiple words and isn't already quoted, search as phrase AND as individual terms
         let query = if safe_query.contains(' ') && !safe_query.contains('"') {
             let phrase_q = format!("\"{safe_query}\"^3 {safe_query}");
-            query_parser.parse_query(&phrase_q)
+            query_parser
+                .parse_query(&phrase_q)
                 .or_else(|_| query_parser.parse_query(safe_query))
                 .unwrap_or_else(|_| query_parser.parse_query("_").unwrap())
         } else {
-            query_parser.parse_query(safe_query)
+            query_parser
+                .parse_query(safe_query)
                 .unwrap_or_else(|_| query_parser.parse_query("_").unwrap())
         };
 
@@ -165,7 +184,12 @@ impl TextIndex {
         let mut results = Vec::new();
         for (score, doc_address) in top_docs {
             let doc: TantivyDocument = searcher.doc(doc_address)?;
-            let get = |f: Field| doc.get_first(f).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let get = |f: Field| {
+                doc.get_first(f)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string()
+            };
 
             results.push(TextResult {
                 id: get(self.f_id),

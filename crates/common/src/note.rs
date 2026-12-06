@@ -153,32 +153,47 @@ mod tests {
     #[test]
     fn set_upserts_an_existing_key() {
         let out = set(FM_DOC, "status", "draft");
-        assert_eq!(out, "---\ntitle: Note\nstatus: draft\n---\nBody line one\nBody line two\n");
+        assert_eq!(
+            out,
+            "---\ntitle: Note\nstatus: draft\n---\nBody line one\nBody line two\n"
+        );
     }
 
     #[test]
     fn set_inserts_a_new_key_inside_the_fence() {
         let out = set(FM_DOC, "priority", "today");
-        assert_eq!(out, "---\ntitle: Note\nstatus: open\npriority: today\n---\nBody line one\nBody line two\n");
+        assert_eq!(
+            out,
+            "---\ntitle: Note\nstatus: open\npriority: today\n---\nBody line one\nBody line two\n"
+        );
     }
 
     #[test]
     fn set_leaves_body_lines_that_look_like_keys_alone() {
         let doc = "---\ntitle: Note\n---\nstatus: body\n";
-        assert_eq!(set(doc, "status", "done"), "---\ntitle: Note\nstatus: done\n---\nstatus: body\n");
+        assert_eq!(
+            set(doc, "status", "done"),
+            "---\ntitle: Note\nstatus: done\n---\nstatus: body\n"
+        );
     }
 
     #[test]
     fn set_keeps_trailing_newline_and_missing_trailing_newline() {
         assert!(set(FM_DOC, "status", "x").ends_with("Body line two\n"));
         let no_newline = "---\nstatus: open\n---\nbody";
-        assert_eq!(set(no_newline, "status", "done"), "---\nstatus: done\n---\nbody");
+        assert_eq!(
+            set(no_newline, "status", "done"),
+            "---\nstatus: done\n---\nbody"
+        );
     }
 
     #[test]
     fn set_keeps_crlf_line_endings() {
         let doc = "---\r\nstatus: open\r\n---\r\nbody\r\n";
-        assert_eq!(set(doc, "status", "done"), "---\r\nstatus: done\r\n---\r\nbody\r\n");
+        assert_eq!(
+            set(doc, "status", "done"),
+            "---\r\nstatus: done\r\n---\r\nbody\r\n"
+        );
     }
 
     #[test]
@@ -222,7 +237,10 @@ mod tests {
     #[test]
     fn value_keeps_colons_inside_the_value() {
         let doc = "---\nsource_url: https://x.test/a:b\nfetched: 2026-12-06T10:30\n---\n";
-        assert_eq!(value(doc, "source_url"), Some("https://x.test/a:b".to_string()));
+        assert_eq!(
+            value(doc, "source_url"),
+            Some("https://x.test/a:b".to_string())
+        );
         assert_eq!(value(doc, "fetched"), Some("2026-12-06T10:30".to_string()));
     }
 
@@ -232,7 +250,10 @@ mod tests {
         assert_eq!(value(doc, "title"), Some("a --- b".to_string()));
         assert_eq!(value(doc, "status"), None);
         assert_eq!(body(doc), Some("intro\n---\nstatus: body\n"));
-        assert_eq!(set(doc, "status", "done"), "---\ntitle: a --- b\nstatus: done\n---\nintro\n---\nstatus: body\n");
+        assert_eq!(
+            set(doc, "status", "done"),
+            "---\ntitle: a --- b\nstatus: done\n---\nintro\n---\nstatus: body\n"
+        );
     }
 
     #[test]
@@ -254,7 +275,10 @@ mod tests {
     fn crlf_reads_and_inserts_keep_crlf() {
         let doc = "---\r\ntitle: Note\r\n---\r\nbody\r\n";
         assert_eq!(value(doc, "title"), Some("Note".to_string()));
-        assert_eq!(set(doc, "status", "open"), "---\r\ntitle: Note\r\nstatus: open\r\n---\r\nbody\r\n");
+        assert_eq!(
+            set(doc, "status", "open"),
+            "---\r\ntitle: Note\r\nstatus: open\r\n---\r\nbody\r\n"
+        );
         assert_eq!(remove(doc, "title"), "---\r\n---\r\nbody\r\n");
     }
 }

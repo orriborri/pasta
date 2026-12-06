@@ -29,7 +29,8 @@ impl SyncState {
         let path = state_path(config);
         std::fs::create_dir_all(path.parent().unwrap())?;
         let conn = Connection::open(&path)?;
-        conn.execute_batch("
+        conn.execute_batch(
+            "
             CREATE TABLE IF NOT EXISTS cursors (
                 channel_id TEXT PRIMARY KEY,
                 newest_ts TEXT NOT NULL,
@@ -43,8 +44,12 @@ impl SyncState {
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
-        ")?;
-        Ok(Self { conn: Mutex::new(conn), staged_windows: None })
+        ",
+        )?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+            staged_windows: None,
+        })
     }
 
     /// Open fetch state with deferred cursor writes. The caller must first
@@ -66,7 +71,9 @@ impl SyncState {
     /// # Panics
     /// Panics if a state mutex is poisoned.
     pub fn commit_windows(&self) -> Result<()> {
-        let Some(windows) = &self.staged_windows else { return Ok(()) };
+        let Some(windows) = &self.staged_windows else {
+            return Ok(());
+        };
         let mut windows = windows.lock().unwrap();
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
@@ -96,7 +103,8 @@ impl SyncState {
             "SELECT newest_ts FROM cursors WHERE channel_id = ?1",
             [channel_id],
             |row| row.get(0),
-        ).ok()
+        )
+        .ok()
     }
 
     /// Update the time window for a channel.
@@ -108,7 +116,10 @@ impl SyncState {
     /// Panics if the connection mutex is poisoned.
     pub fn update_window(&self, channel_id: &str, oldest_ts: &str, newest_ts: &str) -> Result<()> {
         if let Some(windows) = &self.staged_windows {
-            windows.lock().unwrap().push((channel_id.into(), oldest_ts.into(), newest_ts.into()));
+            windows
+                .lock()
+                .unwrap()
+                .push((channel_id.into(), oldest_ts.into(), newest_ts.into()));
             return Ok(());
         }
         let conn = self.conn.lock().unwrap();
@@ -133,7 +144,8 @@ impl SyncState {
             "SELECT hash FROM content_hashes WHERE record_id = ?1",
             [record_id],
             |row| row.get(0),
-        ).ok()
+        )
+        .ok()
     }
 
     /// Store content hash for a record.
@@ -163,7 +175,8 @@ impl SyncState {
             "SELECT value FROM meta WHERE key = 'model_name'",
             [],
             |row| row.get(0),
-        ).ok()
+        )
+        .ok()
     }
 
     /// Set the locked model name. Refuses if a different model is already stored.

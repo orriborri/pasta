@@ -27,14 +27,17 @@ fn workspace_root() -> PathBuf {
 }
 
 fn evidence_path() -> PathBuf {
-    workspace_root()
-        .join("openspec/changes/remove-accreted-architecture/STORAGE_EVIDENCE.md")
+    workspace_root().join("openspec/changes/remove-accreted-architecture/STORAGE_EVIDENCE.md")
 }
 
 fn read_evidence() -> String {
     let path = evidence_path();
-    std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("could not read storage evidence record at {}: {e}", path.display()))
+    std::fs::read_to_string(&path).unwrap_or_else(|e| {
+        panic!(
+            "could not read storage evidence record at {}: {e}",
+            path.display()
+        )
+    })
 }
 
 #[test]
@@ -90,7 +93,10 @@ fn records_which_code_paths_read_parquet_directly() {
 fn records_the_sqlite_store() {
     let content = read_evidence();
     assert!(
-        content.contains("sync_state.rs") || content.contains("state.db") || content.contains("SQLite") || content.contains("sqlite"),
+        content.contains("sync_state.rs")
+            || content.contains("state.db")
+            || content.contains("SQLite")
+            || content.contains("sqlite"),
         "evidence must name the SQLite store (sync_state.rs / state.db)"
     );
 }
@@ -108,7 +114,9 @@ fn records_vault_source_indexing_status() {
         "evidence must discuss the `vault` source's indexing status"
     );
     assert!(
-        content.contains("fetch_cycle") || content.contains("gmail\", \"linear\", \"calendar\", \"slack\"") || content.contains("gmail, linear, calendar, slack"),
+        content.contains("fetch_cycle")
+            || content.contains("gmail\", \"linear\", \"calendar\", \"slack\"")
+            || content.contains("gmail, linear, calendar, slack"),
         "evidence must reference fetch_cycle's source list to show whether vault is included"
     );
     assert!(
@@ -123,7 +131,10 @@ fn records_vault_source_indexing_status() {
 fn records_latency_and_quality_comparison() {
     let content = read_evidence();
     assert!(
-        content.contains("Tantivy-only") || content.contains("Tantivy only") || content.contains("text-only") || content.contains("full-text only"),
+        content.contains("Tantivy-only")
+            || content.contains("Tantivy only")
+            || content.contains("text-only")
+            || content.contains("full-text only"),
         "evidence must describe a Tantivy-only measurement"
     );
     assert!(
@@ -131,7 +142,9 @@ fn records_latency_and_quality_comparison() {
         "evidence must describe a hybrid (vector + full-text) measurement"
     );
     assert!(
-        content.to_lowercase().contains("latency") || content.to_lowercase().contains("ms")  || content.to_lowercase().contains("seconds"),
+        content.to_lowercase().contains("latency")
+            || content.to_lowercase().contains("ms")
+            || content.to_lowercase().contains("seconds"),
         "evidence must report a latency figure for the comparison"
     );
 }
@@ -145,7 +158,10 @@ fn records_full_corpus_read_all_cost() {
         "evidence must name read_all as the measured operation"
     );
     assert!(
-        content.to_lowercase().contains("latency") || content.to_lowercase().contains("ms") || content.to_lowercase().contains("seconds") || content.to_lowercase().contains("cost"),
+        content.to_lowercase().contains("latency")
+            || content.to_lowercase().contains("ms")
+            || content.to_lowercase().contains("seconds")
+            || content.to_lowercase().contains("cost"),
         "evidence must report a cost/latency figure for read_all across the Parquet file set"
     );
 }

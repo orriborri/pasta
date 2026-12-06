@@ -21,12 +21,16 @@ impl Default for SummarizeStage {
 impl SummarizeStage {
     #[must_use]
     pub const fn new() -> Self {
-        Self { threshold: SUMMARIZE_THRESHOLD }
+        Self {
+            threshold: SUMMARIZE_THRESHOLD,
+        }
     }
 }
 
 impl PipelineStage for SummarizeStage {
-    fn name(&self) -> &'static str { "summarize" }
+    fn name(&self) -> &'static str {
+        "summarize"
+    }
 
     /// Summarize records with content exceeding the threshold.
     ///

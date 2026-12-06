@@ -20,11 +20,18 @@ pub async fn route_tasks() -> anyhow::Result<()> {
         for entry in entries.flatten() {
             let path = entry.path();
             if path.extension().is_some_and(|e| e == "md") {
-                let stem = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
+                let stem = path
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string();
                 let tasks_initiative = tasks_dir.join(format!("{}.md", stem));
                 let tasks_subfolder = tasks_dir.join(&stem);
                 if !tasks_initiative.exists() {
-                    let content = format!("---\nroadmap: \"[[Roadmap/{}]]\"\n---\n\n# {}\n", stem, stem);
+                    let content = format!(
+                        "---\nroadmap: \"[[Roadmap/{}]]\"\n---\n\n# {}\n",
+                        stem, stem
+                    );
                     std::fs::write(&tasks_initiative, content).ok();
                     eprintln!("  Created Tasks/{}.md", stem);
                 }
@@ -41,7 +48,6 @@ pub async fn route_tasks() -> anyhow::Result<()> {
     eprintln!("  ✓ Route tasks complete");
     Ok(())
 }
-
 
 /// One-off Trello reconcile. Runs even when `[schedules.trello]` is disabled, as
 /// long as `[trello] enabled = true` and credentials are present.

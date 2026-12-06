@@ -69,10 +69,16 @@ impl GdocsFetcher {
 
         loop {
             let mut args: Vec<String> = vec![
-                "drive".into(), "ls".into(), "--json".into(), "--all".into(),
-                "--max".into(), "100".into(),
-                "--query".into(), query.into(),
-                "--fields".into(), FIELDS.into(),
+                "drive".into(),
+                "ls".into(),
+                "--json".into(),
+                "--all".into(),
+                "--max".into(),
+                "100".into(),
+                "--query".into(),
+                query.into(),
+                "--fields".into(),
+                FIELDS.into(),
             ];
             if let Some(token) = &page_token {
                 args.push("--page".into());
@@ -112,7 +118,9 @@ async fn export_doc(doc_id: &str) -> Result<String> {
     let out_str = out_path.to_string_lossy().to_string();
 
     let output = tokio::process::Command::new("gog")
-        .args(["docs", "export", doc_id, "--format", "md", "--out", &out_str])
+        .args([
+            "docs", "export", doc_id, "--format", "md", "--out", &out_str,
+        ])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .output()
@@ -136,7 +144,12 @@ fn file_to_record(file: &DriveFile, content: String) -> Record {
     let owners = file.owners.clone().unwrap_or_default();
     let author = owners
         .first()
-        .map(|o| o.display_name.clone().or_else(|| o.email_address.clone()).unwrap_or_default())
+        .map(|o| {
+            o.display_name
+                .clone()
+                .or_else(|| o.email_address.clone())
+                .unwrap_or_default()
+        })
         .unwrap_or_default();
     let participants: Vec<String> = owners
         .iter()
