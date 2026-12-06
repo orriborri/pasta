@@ -114,7 +114,7 @@ impl Fixture {
                 .evidence_dir
                 .join("messages")
                 .join(format!("{record_id}.json")),
-            serde_json::to_vec(&json!({"version":1,"message":{"id":record_id,"source":"gmail","kind":"message","content":body_json}})).unwrap(),
+            serde_json::to_vec(&json!({"version":1,"message":{"id":record_id,"source":"gmail","kind":"message","content":body_json},"attachments":[]})).unwrap(),
         )
         .unwrap();
         self.records.lock().unwrap().insert(id.into(), record_id);

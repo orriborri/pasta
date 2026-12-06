@@ -3,12 +3,13 @@
 //! whole batch against one digest, and each action is still applied on its own.
 //! Nothing here archives, trashes or deletes mail.
 use super::{
-    canonical_jd, message_version, normalize_request, read_action, retained_source, valid_id,
-    Action, LabelContext, LabelRequest, Provider, Snapshot, State,
+    canonical_jd, message_version, normalize_request, read_action, valid_id, Action, LabelContext,
+    LabelRequest, Provider, Snapshot, State,
 };
 use crate::{digest, Store};
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Months, Utc};
+use pasta_gmail_evidence::{read_retained_message, retained_message_ids};
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -104,7 +105,7 @@ impl Store {
         }
         self.batch_schema()?;
         let cutoff = since_cutoff(since, Utc::now())?.timestamp_millis();
-        let record_ids = retained_record_ids(evidence_dir)?;
+        let record_ids = retained_message_ids(evidence_dir)?;
         let handled = self.handled_messages()?;
         let cursor: Option<String> = self
             .0
@@ -126,19 +127,13 @@ impl Store {
             if candidates.len() == batch_size {
                 break;
             }
-            let source = retained_source(evidence_dir, record_id)?;
-            if internal_millis(&source)? < cutoff {
+            let source = read_retained_message(evidence_dir, record_id)?;
+            if internal_millis(&source.full_message)? < cutoff {
                 continue;
             }
             let candidate = BatchCandidate {
-                account: source["account"]
-                    .as_str()
-                    .context("retained message lacks an account")?
-                    .to_ascii_lowercase(),
-                message_id: source["message_id"]
-                    .as_str()
-                    .context("retained message lacks a message ID")?
-                    .into(),
+                account: source.account.to_ascii_lowercase(),
+                message_id: source.message_id.clone(),
                 evidence_record_id: record_id.clone(),
             };
             valid_id(&candidate.message_id)?;
@@ -168,7 +163,7 @@ impl Store {
                 continue;
             }
             if snapshot.content_version
-                != message_version(&source["full_message"], &candidate.message_id)?
+                != message_version(&source.full_message, &candidate.message_id)?
             {
                 skipped.push(SkippedMessage {
                     message: candidate,
@@ -418,30 +413,8 @@ fn batch_digest(id: &str, actions: &[Action]) -> String {
     digest(&["gmail-label-batch-digest", id, lines.as_str()])
 }
 
-/// Retained Gmail message record IDs in a stable order, so cursors mean the same thing
-/// on every run.
-fn retained_record_ids(evidence_dir: &Path) -> Result<Vec<String>> {
-    let mut ids = Vec::new();
-    for entry in std::fs::read_dir(evidence_dir.join("messages"))
-        .context("retained Gmail evidence directory is unreadable")?
-    {
-        let name = entry?.file_name();
-        let name = name
-            .to_str()
-            .context("retained evidence file name is not UTF-8")?;
-        if let Some(id) = name
-            .strip_suffix(".json")
-            .filter(|id| id.starts_with("gmail-message-"))
-        {
-            ids.push(id.to_string());
-        }
-    }
-    ids.sort();
-    Ok(ids)
-}
-
 fn internal_millis(source: &Value) -> Result<i64> {
-    let value = &source["full_message"]["message"]["internalDate"];
+    let value = &source["message"]["internalDate"];
     value
         .as_str()
         .and_then(|text| text.parse::<i64>().ok())

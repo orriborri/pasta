@@ -11,6 +11,7 @@ members = [
     "crates/kb-cli",
     "crates/kb-mcp",
     "crates/kb-query",
+    "crates/gmail-evidence",
 ]
 resolver = "2"
 

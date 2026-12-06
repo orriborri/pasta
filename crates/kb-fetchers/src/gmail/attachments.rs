@@ -1,12 +1,13 @@
-//! Immutable original bytes and replayable manifests, outside disposable indexes.
+//! Discovers attachment parts in a Gmail message, caches their downloads, and projects
+//! retained manifests into records. The on-disk format is owned by `pasta-gmail-evidence`.
 use anyhow::{bail, Context, Result};
 use kb_core::{Kind, Record, Source};
+use pasta_gmail_evidence::{self as evidence, AttachmentReference, Blob, Manifest};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::{Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -125,26 +126,10 @@ struct Header {
     value: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub(super) struct Blob {
-    pub sha256: String,
-    pub size: u64,
-}
 #[derive(Serialize, Deserialize)]
 struct Receipt {
     key: String,
     blob: Blob,
-}
-#[derive(Serialize, Deserialize)]
-struct AttachmentReference {
-    part_path: String,
-    blob: Blob,
-}
-#[derive(Serialize, Deserialize)]
-struct Manifest {
-    version: u8,
-    message: Record,
-    attachments: Vec<AttachmentReference>,
 }
 
 pub(super) struct EvidenceStore {
@@ -152,12 +137,7 @@ pub(super) struct EvidenceStore {
 }
 impl EvidenceStore {
     pub fn open(root: &Path) -> Result<Self> {
-        if !root.is_absolute() {
-            bail!("Gmail evidence directory must be an absolute local storage path");
-        }
-        for directory in ["blobs", "receipts", "messages", "pending"] {
-            create_directory_durable(&root.join(directory))?;
-        }
+        evidence::create_layout(root)?;
         Ok(Self { root: root.into() })
     }
 
@@ -166,17 +146,11 @@ impl EvidenceStore {
     }
 
     pub fn blob_path(&self, blob: &Blob) -> Result<PathBuf> {
-        validate_digest(&blob.sha256)?;
-        Ok(self.root.join("blobs").join(&blob.sha256))
+        evidence::blob_path(&self.root, blob)
     }
 
     fn verify(&self, blob: &Blob) -> Result<PathBuf> {
-        let path = self.blob_path(blob)?;
-        let actual = fingerprint(&path)?;
-        if actual.sha256 != blob.sha256 || actual.size != blob.size {
-            bail!("retained Gmail attachment failed checksum/size verification");
-        }
-        Ok(path)
+        evidence::verify_blob(&self.root, blob)
     }
 
     pub fn cached(
@@ -196,8 +170,8 @@ impl EvidenceStore {
         }
         verify_size(part, &receipt.blob)?;
         self.verify(&receipt.blob)?;
-        sync_directory(&self.root.join("blobs"))?;
-        sync_directory(&self.root.join("receipts"))?;
+        evidence::sync_directory(&self.root.join("blobs"))?;
+        evidence::sync_directory(&self.root.join("receipts"))?;
         Ok(Some(receipt.blob))
     }
 
@@ -212,7 +186,7 @@ impl EvidenceStore {
         let mut temporary = tempfile::NamedTempFile::new_in(self.root.join("blobs"))?;
         std::io::copy(&mut fs::File::open(source)?, &mut temporary)?;
         temporary.as_file().sync_all()?;
-        let blob = fingerprint(temporary.path())?;
+        let blob = evidence::fingerprint(temporary.path())?;
         verify_size(part, &blob)?;
         let path = self.blob_path(&blob)?;
         match temporary.persist_noclobber(&path) {
@@ -222,9 +196,9 @@ impl EvidenceStore {
             }
             Err(error) => return Err(error.error.into()),
         }
-        sync_directory(path.parent().context("missing blob parent")?)?;
+        evidence::sync_directory(path.parent().context("missing blob parent")?)?;
         let key = source_key(account, message, part)?;
-        publish_json(
+        evidence::publish_json(
             &self.root.join("receipts").join(format!("{key}.json")),
             &Receipt {
                 key,
@@ -240,7 +214,7 @@ impl EvidenceStore {
         attachments: Vec<(AttachmentPart, Blob)>,
     ) -> Result<Vec<Record>> {
         let manifest = Manifest {
-            version: 1,
+            version: evidence::FORMAT_VERSION,
             message,
             attachments: attachments
                 .into_iter()
@@ -251,26 +225,18 @@ impl EvidenceStore {
                 .collect(),
         };
         let records = self.project(&manifest)?;
-        publish_json(
-            &self
-                .root
-                .join("messages")
-                .join(format!("{}.json", manifest.message.id)),
-            &manifest,
-        )?;
+        evidence::publish_manifest(&self.root, &manifest.message.id, &manifest)?;
         Ok(records)
     }
 
-    fn project(&self, manifest: &Manifest) -> Result<Vec<Record>> {
-        if manifest.version != 1 {
+    fn project(&self, manifest: &Manifest<Record>) -> Result<Vec<Record>> {
+        if manifest.version != evidence::FORMAT_VERSION {
             bail!("unsupported Gmail evidence manifest version");
         }
         let message = &manifest.message;
-        let expected = Record::make_id(
-            Source::Gmail,
-            &format!("message-{:x}", Sha256::digest(message.content.as_bytes())),
-        );
-        if message.id != expected || message.source != Source::Gmail {
+        if message.id != evidence::message_record_id(&message.content)
+            || message.source != Source::Gmail
+        {
             bail!("Gmail message snapshot checksum mismatch");
         }
         let snapshot: Value = serde_json::from_str(&message.content)?;
@@ -325,20 +291,9 @@ pub(super) fn read_records(root: &Path) -> Result<Vec<Record>> {
         bail!("configured Gmail evidence directory is missing or not absolute");
     }
     let store = EvidenceStore { root: root.into() };
-    let directory = root.join("messages");
-    if !directory.exists() {
-        return Ok(vec![]);
-    }
-    let mut paths = fs::read_dir(directory)?
-        .map(|entry| entry.map(|e| e.path()))
-        .collect::<std::io::Result<Vec<_>>>()?;
-    paths.sort();
     let mut records = Vec::new();
-    for path in paths
-        .into_iter()
-        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
-    {
-        let manifest: Manifest = serde_json::from_slice(&fs::read(&path)?)?;
+    for path in evidence::manifest_paths(root)? {
+        let manifest: Manifest<Record> = evidence::read_manifest(&path)?;
         if path.file_stem().and_then(|s| s.to_str()) != Some(manifest.message.id.as_str()) {
             bail!("Gmail evidence filename identity mismatch");
         }
@@ -353,42 +308,11 @@ fn source_key(account: &str, message: &str, part: &AttachmentPart) -> Result<Str
         Sha256::digest(serde_json::to_vec(&(account, message, part))?)
     ))
 }
-fn validate_digest(value: &str) -> Result<()> {
-    if value.len() != 64
-        || !value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
-        bail!("invalid Gmail blob checksum");
-    }
-    Ok(())
-}
 fn verify_size(part: &AttachmentPart, blob: &Blob) -> Result<()> {
     if part.size.is_some_and(|size| size != blob.size) {
         bail!("Gmail attachment size differs from source metadata");
     }
     Ok(())
-}
-fn fingerprint(path: &Path) -> Result<Blob> {
-    if !fs::symlink_metadata(path)?.file_type().is_file() {
-        bail!("Gmail evidence blob is not a regular file");
-    }
-    let mut file = fs::File::open(path)?;
-    let mut hash = Sha256::new();
-    let mut size = 0;
-    let mut buffer = [0; 16384];
-    loop {
-        let count = file.read(&mut buffer)?;
-        if count == 0 {
-            break;
-        }
-        hash.update(&buffer[..count]);
-        size += count as u64;
-    }
-    Ok(Blob {
-        sha256: format!("{:x}", hash.finalize()),
-        size,
-    })
 }
 fn extract_text(
     part: &AttachmentPart,
@@ -437,57 +361,6 @@ fn extract_text(
         _ => Ok(("unsupported_encoding", None)),
     }
 }
-fn publish_json(path: &Path, value: &impl Serialize) -> Result<()> {
-    let bytes = serde_json::to_vec(value)?;
-    if path.exists() {
-        if fs::read(path)? != bytes {
-            bail!("conflicting immutable Gmail evidence manifest/receipt");
-        }
-        return sync_directory(path.parent().context("missing evidence directory")?);
-    }
-    let parent = path.parent().context("missing evidence directory")?;
-    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
-    temporary.write_all(&bytes)?;
-    temporary.as_file().sync_all()?;
-    match temporary.persist_noclobber(path) {
-        Ok(_) => sync_directory(parent),
-        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
-            if fs::read(path)? != bytes {
-                bail!("concurrent conflicting Gmail evidence write");
-            }
-            sync_directory(parent)
-        }
-        Err(error) => Err(error.error.into()),
-    }
-}
-
-fn create_directory_durable(path: &Path) -> Result<()> {
-    if !path.is_dir() {
-        let parent = path
-            .parent()
-            .context("missing evidence directory ancestor")?;
-        create_directory_durable(parent)?;
-        match fs::create_dir(path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && path.is_dir() => {}
-            Err(error) => return Err(error.into()),
-        }
-    }
-    sync_directory(path)?;
-    if let Some(parent) = path.parent() {
-        sync_directory(parent)?;
-    }
-    Ok(())
-}
-
-fn sync_directory(path: &Path) -> Result<()> {
-    #[cfg(unix)]
-    fs::File::open(path)?.sync_all()?;
-    #[cfg(not(unix))]
-    let _ = path;
-    Ok(())
-}
-
 #[cfg(test)]
 #[path = "attachments_tests.rs"]
 mod tests;

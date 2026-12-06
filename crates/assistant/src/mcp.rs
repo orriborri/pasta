@@ -6,6 +6,7 @@ use pasta_assistant::{
     jd_proposals::JdProposalRequest,
     Registry, Store, TaskEdit,
 };
+use pasta_gmail_evidence::resolve_evidence_dir;
 use rmcp::{
     handler::server::wrapper::{Json, Parameters},
     tool, tool_router,
@@ -92,8 +93,8 @@ impl AssistantServer {
             .registry
             .clone()
             .ok_or_else(|| err("no JDex registry configured"))?;
-        let evidence_dir = std::env::var_os("PASTA_GMAIL_EVIDENCE_DIR")
-            .map(PathBuf::from)
+        // The assistant has no configuration of its own: only the environment names the directory.
+        let evidence_dir = resolve_evidence_dir(None, || None)
             .ok_or_else(|| err("PASTA_GMAIL_EVIDENCE_DIR is required"))?;
         Ok(LabelContext {
             registry,

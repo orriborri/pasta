@@ -2821,6 +2821,7 @@ dependencies = [
  "mailparse",
  "pasta-assistant",
  "pasta-common",
+ "pasta-gmail-evidence",
  "rusqlite",
  "serde",
  "serde_json",
@@ -4216,6 +4217,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "clap",
+ "pasta-gmail-evidence",
  "rmcp",
  "rusqlite",
  "schemars 1.2.1",
@@ -4260,6 +4262,17 @@ dependencies = [
  "serde",
  "serde_json",
  "toml",
+]
+
+[[package]]
+name = "pasta-gmail-evidence"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
 ]
 
 [[package]]

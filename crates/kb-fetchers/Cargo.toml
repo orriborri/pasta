@@ -6,6 +6,7 @@ edition = "2021"
 [dependencies]
 kb-core = { path = "../kb-core" }
 pasta-common = { path = "../common" }
+pasta-gmail-evidence = { path = "../gmail-evidence" }
 anyhow = { workspace = true }
 tokio = { workspace = true }
 chrono = { workspace = true }

@@ -8,6 +8,7 @@ use base64::{
 };
 use chrono::{DateTime, Utc};
 use kb_core::{Kind, Record, Source, SyncState};
+use pasta_gmail_evidence::{message_record_id, resolve_evidence_dir, SCHEMA};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -60,21 +61,11 @@ impl GmailFetcher {
     }
 
     fn evidence_dir(&self) -> Option<PathBuf> {
-        self.evidence_dir
-            .clone()
-            .or_else(|| {
-                std::env::var_os("PASTA_GMAIL_EVIDENCE_DIR")
-                    .filter(|path| !path.is_empty())
-                    .map(PathBuf::from)
-            })
-            .or_else(|| {
-                let path = &pasta_common::config::get().gog.gmail_evidence_dir;
-                if path.is_empty() {
-                    None
-                } else {
-                    Some(PathBuf::from(path))
-                }
-            })
+        resolve_evidence_dir(self.evidence_dir.as_deref(), || {
+            Some(PathBuf::from(
+                &pasta_common::config::get().gog.gmail_evidence_dir,
+            ))
+        })
     }
 
     /// Replay verified originals into disposable Pasta indexes without Gmail access.
@@ -362,9 +353,8 @@ fn message_to_record(
     tags.sort();
     tags.dedup();
     let content = serde_json::to_string(
-        &json!({"schema":"pasta.gmail.evidence.v1", "account":account, "message_id":message.id, "listed_labels":labels, "full_message":full}),
+        &json!({"schema":SCHEMA, "account":account, "message_id":message.id, "listed_labels":labels, "full_message":full}),
     )?;
-    let version = format!("{:x}", Sha256::digest(content.as_bytes()));
     let thread = format!(
         "gmail-thread-{:x}",
         Sha256::digest(serde_json::to_vec(&(account, &message.thread_id))?)
@@ -375,7 +365,7 @@ fn message_to_record(
         tags.sort();
     }
     Ok(Record {
-        id: Record::make_id(Source::Gmail, &format!("message-{version}")),
+        id: message_record_id(&content),
         source: Source::Gmail,
         kind: Kind::Message,
         title: source.headers.get("subject").cloned().unwrap_or_default(),
