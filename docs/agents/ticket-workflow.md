@@ -10,10 +10,18 @@ How an agent implements one GitHub ticket in this repo.
 ## Build and test
 
 - The workspace needs `protoc`, `pkg-config` and OpenSSL headers (`apt-get install -y protobuf-compiler pkg-config libssl-dev`), as CI installs.
-- Test one crate while you work: `cargo test -p <crate>`. Package names come from each crate's `Cargo.toml` (`crates/assistant` is `pasta-assistant`, `crates/backend` is `pasta-backend`, etc.).
-- Before committing, run what CI runs: `cargo build --workspace`, `cargo clippy --workspace -- -D warnings`, and `cargo test --workspace`. Lints are clippy `pedantic` and `nursery` at warn, so `-D warnings` makes every one of them fatal. For changes to `crates/assistant`, `crates/kb-fetchers`, `crates/common` or the root `Cargo.toml`/`Cargo.lock`, also run what the `Assistant tools` workflow runs: `cargo fmt -p pasta-assistant -- --check`, `cargo test --locked -p pasta-assistant -p kb-fetchers` and `cargo clippy --locked -p pasta-assistant -p kb-fetchers --all-targets -- -D warnings`.
+- The Rust version is pinned in `rust-toolchain.toml`; `rustup` installs it on first use.
+- Test one crate while you work: `cargo test -p <crate>`. While iterating on lints, `cargo clippy -p <crate> --no-deps --all-targets -- -D warnings` checks only that crate. Package names come from each crate's `Cargo.toml` (`crates/assistant` is `pasta-assistant`, `crates/backend` is `pasta-backend`, etc.).
+- `pasta-backend`, `kb-cli` and `kb-mcp` are binaries, so integration tests in their `tests/` folder can't call internal functions. Put tests for those crates in a `#[cfg(test)]` module next to the code.
+- Before committing, run what CI runs: `cargo build --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace`. All three are green on `main`, so any failure is yours to fix. Lints are clippy `pedantic` and `nursery` at warn, so `-D warnings` makes every one of them fatal. For changes to `crates/assistant`, `crates/kb-fetchers`, `crates/common` or the root `Cargo.toml`/`Cargo.lock`, also run what the `Assistant tools` workflow runs: `cargo fmt -p pasta-assistant -- --check`, `cargo test --locked -p pasta-assistant -p kb-fetchers` and `cargo clippy --locked -p pasta-assistant -p kb-fetchers --all-targets -- -D warnings`.
 - CI always runs the `llm-wiki/` tests; if you touch `llm-wiki/`, run `python3 -m unittest discover -s llm-wiki/tests -p 'test_*.py'`.
 
-## Commit
+## When the brief doesn't match the code
 
-One commit per ticket, on the current branch, with a message that ends with `(#<n>)`. Don't push; the coordinator pushes after review.
+If the brief asks for something the code makes impossible (for example, it names a module that isn't compiled or a function that no longer exists), do the rest of the ticket and describe the mismatch in your final report. The coordinator decides what happens to the remainder.
+
+## Commit and report
+
+One commit per ticket, on the current branch. The subject line ends with `(#<n>)`; any trailer lines go after the body. Don't push; the coordinator opens the pull request after you finish.
+
+In your final report, quote each check command with its actual result. The reviewer re-runs them.

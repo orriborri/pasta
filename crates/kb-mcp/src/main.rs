@@ -1,7 +1,3 @@
-// rmcp's tool_router generates an async ServerHandler implementation even
-// when dispatching synchronous tools; that signature is owned by the framework.
-#![allow(clippy::unused_async_trait_impl)]
-
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{schemars, tool, tool_router, transport::stdio, ErrorData, ServiceExt};
 

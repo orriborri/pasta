@@ -284,7 +284,7 @@ impl GmailFetcher {
                 command.env(key, value);
             }
         }
-        let output = tokio::time::timeout(Duration::from_secs(120), command.output())
+        let output = tokio::time::timeout(Duration::from_mins(2), command.output())
             .await
             .context("gog Gmail command timed out")??;
         if !output.status.success() {

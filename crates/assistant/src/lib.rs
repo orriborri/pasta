@@ -381,7 +381,7 @@ impl Store {
         Ok(task)
     }
 
-    /// Produce a consistent SQLite backup. Destination must not already exist.
+    /// Produce a consistent `SQLite` backup. Destination must not already exist.
     /// # Errors
     /// Returns a database or destination error.
     pub fn backup(&self, destination: &Path) -> Result<()> {
