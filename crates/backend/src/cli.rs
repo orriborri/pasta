@@ -1,10 +1,14 @@
 // Vault-organization and task-routing entrypoints. Knowledge-base sync/reindex
 // is owned by kb-engine (`kb sync`, `kb reindex`).
 
+use std::sync::Arc;
+
+use kb_storage::Embedder;
 use pasta_common::vault::Vault;
 
 pub async fn daily() -> anyhow::Result<()> {
-    crate::vault_organize::generate_daily(&Vault::from_config()).await?;
+    let embedder = Arc::new(Embedder::init().await?);
+    crate::vault_organize::generate_daily(&Vault::from_config(), embedder).await?;
     Ok(())
 }
 
@@ -42,7 +46,8 @@ pub async fn route_tasks() -> anyhow::Result<()> {
     }
 
     // Run the sync routing logic
-    crate::fetchers::vault_manager::route_new_tasks_semantic(&vault).await;
+    let embedder = Arc::new(Embedder::init().await?);
+    crate::fetchers::vault_manager::route_new_tasks_semantic(&vault, embedder).await;
     eprintln!("  ✓ Route tasks complete");
     Ok(())
 }

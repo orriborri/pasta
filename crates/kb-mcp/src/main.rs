@@ -5,7 +5,8 @@ use kb_core::{EntityRef, RelationKind};
 use kb_query::{
     ChangePage, ContextView, EntityView, EvidenceView, RelatedView, SearchHit, TimelineEntry,
 };
-use kb_storage::embedder;
+use kb_storage::Embedder;
+use std::sync::Arc;
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 struct SearchKnowledgeParams {
@@ -105,7 +106,9 @@ fn query_err(e: &anyhow::Error) -> ErrorData {
 }
 
 #[derive(Clone)]
-struct KbServer;
+struct KbServer {
+    embedder: Arc<Embedder>,
+}
 
 #[tool_router(server_handler)]
 // rmcp routes tools through instance methods, including stateless handlers.
@@ -115,7 +118,7 @@ impl KbServer {
         description = "Rebuild Gmail indexes from verified retained local messages and attachment originals. Uses operator-configured evidence paths, makes no Gmail calls, and never writes vault metadata. Unsupported attachment formats remain metadata-only search records."
     )]
     async fn sync_gmail_evidence(&self) -> Result<Json<IndexSyncResponse>, ErrorData> {
-        let count = kb_sync::sync_gmail_evidence()
+        let count = kb_sync::sync_gmail_evidence(Arc::clone(&self.embedder))
             .await
             .map_err(|e| query_err(&e))?;
         Ok(Json(IndexSyncResponse {
@@ -127,7 +130,7 @@ impl KbServer {
         description = "Import retained assistant captures into Pasta indexes. Uses operator-configured paths and never writes vault metadata. Failure does not mean indexing succeeded."
     )]
     async fn sync_assistant_captures(&self) -> Result<Json<IndexSyncResponse>, ErrorData> {
-        let count = kb_sync::sync_assistant_captures()
+        let count = kb_sync::sync_assistant_captures(Arc::clone(&self.embedder))
             .await
             .map_err(|e| query_err(&e))?;
         Ok(Json(IndexSyncResponse {
@@ -143,13 +146,16 @@ impl KbServer {
         Parameters(p): Parameters<SearchKnowledgeParams>,
     ) -> Result<Json<SearchResponse>, ErrorData> {
         let config = pasta_common::config::kb_config();
-        embedder::init()
-            .await
-            .map_err(|e| ErrorData::internal_error(format!("embedder init error: {e}"), None))?;
         let limit = p.limit.unwrap_or(10);
-        let hits = kb_query::search(&config, &p.query, p.source.as_deref(), limit)
-            .await
-            .map_err(|e| query_err(&e))?;
+        let hits = kb_query::search(
+            &config,
+            Arc::clone(&self.embedder),
+            &p.query,
+            p.source.as_deref(),
+            limit,
+        )
+        .await
+        .map_err(|e| query_err(&e))?;
         Ok(Json(SearchResponse { hits }))
     }
 
@@ -246,7 +252,8 @@ async fn main() -> anyhow::Result<()> {
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
 
-    let service = KbServer.serve(stdio()).await?;
+    let embedder = Arc::new(Embedder::init().await?);
+    let service = KbServer { embedder }.serve(stdio()).await?;
     service.waiting().await?;
     Ok(())
 }

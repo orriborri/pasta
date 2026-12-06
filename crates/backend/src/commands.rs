@@ -53,7 +53,7 @@ pub async fn handle(cmd: Command, state: &AppState, tx: &EventTx) {
                     let conn = st.connection.lock().await;
                     conn.event_tx.clone()
                 };
-                fetch_cycle::run(event_tx).await;
+                fetch_cycle::run(event_tx, st.embedder.clone()).await;
                 {
                     let mut sched = st.scheduler.lock().await;
                     sched.running_native.remove("fetch-cycle");
@@ -62,12 +62,13 @@ pub async fn handle(cmd: Command, state: &AppState, tx: &EventTx) {
         }
         Command::Backfill => {
             let tx2 = tx.clone();
+            let embedder = state.embedder.clone();
             log("kb-sync", "manual sync triggered");
             tokio::spawn(async move {
                 let sources = &[
                     "slack", "gmail", "linear", "git", "vault", "calendar", "gdocs",
                 ];
-                match kb_sync::run(sources).await {
+                match kb_sync::run(sources, embedder).await {
                     Ok(n) => {
                         let _ = tx2.send(Event::Flash {
                             message: format!("kb sync complete: {n} records"),
@@ -89,9 +90,11 @@ pub async fn handle(cmd: Command, state: &AppState, tx: &EventTx) {
             limit,
         } => {
             let tx2 = tx.clone();
+            let embedder = state.embedder.clone();
             tokio::spawn(async move {
                 let lim = limit.unwrap_or(10);
                 match crate::kb_search::search(
+                    embedder,
                     &query,
                     source.as_deref(),
                     participant.as_deref(),

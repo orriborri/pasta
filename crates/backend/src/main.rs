@@ -11,9 +11,11 @@ pub mod util;
 mod vault_organize;
 
 use std::fs;
+use std::sync::Arc;
 use tokio::net::UnixListener;
 use tracing_subscriber::{fmt, prelude::*, EnvFilter};
 
+use kb_storage::Embedder;
 use state::AppState;
 use util::{log, log_dir};
 
@@ -79,7 +81,7 @@ async fn main() -> anyhow::Result<()> {
         return cli::daily().await;
     }
     if has("--fetch") {
-        fetch_cycle::run(None).await;
+        fetch_cycle::run(None, Arc::new(Embedder::init().await?)).await;
         eprintln!("  ✓ Fetch cycle complete");
         return Ok(());
     }
@@ -114,7 +116,7 @@ async fn main() -> anyhow::Result<()> {
     let listener = UnixListener::bind(&sock_path)?;
     log("backend", &format!("listening on {}", sock_path.display()));
 
-    let state = AppState::new();
+    let state = AppState::new(Arc::new(Embedder::init().await?));
     scheduler::spawn(state.clone());
 
     tokio::spawn(async move {

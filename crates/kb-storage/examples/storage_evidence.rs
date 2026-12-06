@@ -22,7 +22,8 @@ use std::collections::HashSet;
 use std::time::Instant;
 
 use kb_core::KbConfig;
-use kb_storage::{embedder, hybrid_search, ParquetStore, TextIndex};
+use kb_storage::{hybrid_search, Embedder, ParquetStore, TextIndex};
+use std::sync::Arc;
 
 fn ms_since(start: Instant) -> f64 {
     start.elapsed().as_secs_f64() * 1000.0
@@ -40,7 +41,7 @@ async fn main() -> anyhow::Result<()> {
     );
     println!("kb data_dir: {}", config.data_dir.display());
 
-    embedder::init().await?;
+    let embedder = Arc::new(Embedder::init().await?);
 
     // The same five terms §6.3 used: all appear in indexed content except
     // `standup`, which is the zero-lexical-match case the hybrid leg rescues.
@@ -50,7 +51,7 @@ async fn main() -> anyhow::Result<()> {
     // Warm both read paths once; first-call cost is excluded from the table.
     let text = TextIndex::open(&config)?;
     let _ = text.search(queries[0], limit)?;
-    let _ = hybrid_search(&config, queries[0], limit).await?;
+    let _ = hybrid_search(&config, Arc::clone(&embedder), queries[0], limit).await?;
 
     println!("\n§6.3  Tantivy-only vs hybrid  (limit {limit}, warmed)");
     println!(
@@ -63,7 +64,7 @@ async fn main() -> anyhow::Result<()> {
         let t_ms = ms_since(t0);
 
         let h0 = Instant::now();
-        let h_hits = hybrid_search(&config, q, limit).await?;
+        let h_hits = hybrid_search(&config, Arc::clone(&embedder), q, limit).await?;
         let h_ms = ms_since(h0);
 
         // Hybrid results whose id is not in Tantivy's own top-`limit`.

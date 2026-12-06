@@ -2,10 +2,11 @@ use anyhow::Result;
 use axum::{extract::Query, routing::get, Json, Router};
 use clap::{Parser, Subcommand};
 use kb_core::{KbConfig, Record, SyncState};
-use kb_storage::{embedder, hybrid_search, GraphStore, ParquetStore, TextIndex, VectorStore};
+use kb_storage::{hybrid_search, Embedder, GraphStore, ParquetStore, TextIndex, VectorStore};
 use pasta_common::vault::Vault;
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::sync::Arc;
 use tracing::info;
 
 #[derive(Parser)]
@@ -120,7 +121,7 @@ async fn main() -> Result<()> {
     let config = pasta_common::config::kb_config();
 
     match cli.command {
-        Cmd::Sync { source } => cmd_sync(&config, source.as_deref()).await,
+        Cmd::Sync { source } => cmd_sync(source.as_deref()).await,
         Cmd::Search { query, limit } => cmd_search(&config, &query.join(" "), limit).await,
         Cmd::Recent { days, source } => cmd_recent(&config, days, source.as_deref()),
         Cmd::Changes {
@@ -155,7 +156,11 @@ async fn main() -> Result<()> {
 }
 
 /// Shared: embed records in batches and upsert to `LanceDB`.
-async fn embed_and_upsert(vector: &VectorStore, records: &[Record]) -> Result<()> {
+async fn embed_and_upsert(
+    vector: &VectorStore,
+    embedder: &Embedder,
+    records: &[Record],
+) -> Result<()> {
     for (i, chunk) in records.chunks(50).enumerate() {
         let texts: Vec<String> = chunk
             .iter()
@@ -177,7 +182,7 @@ async fn embed_and_upsert(vector: &VectorStore, records: &[Record]) -> Result<()
             .collect();
         let urls: Vec<String> = chunk.iter().map(|r| r.url.clone()).collect();
 
-        let embeddings = embedder::embed_batch(&texts).await?;
+        let embeddings = embedder.embed_batch(&texts).await?;
         vector
             .upsert(
                 &ids,
@@ -215,25 +220,23 @@ fn rebuild_graph(config: &KbConfig, vault: &Vault, records: &[Record]) -> Result
     Ok(())
 }
 
-async fn cmd_sync(_config: &KbConfig, source_filter: Option<&str>) -> Result<()> {
+async fn cmd_sync(source_filter: Option<&str>) -> Result<()> {
     let sources: Vec<&str> =
         source_filter.map_or_else(|| kb_sync::ALL_SOURCES.to_vec(), |s| s.split(',').collect());
-    let count = kb_sync::run(&sources).await?;
+    let embedder = Arc::new(Embedder::init().await?);
+    let model = embedder.model_name();
+    let count = kb_sync::run(&sources, embedder).await?;
     if count == 0 {
         println!("No new records to sync.");
     } else {
-        println!(
-            "✓ Synced {} records (model: {})",
-            count,
-            embedder::model_name()
-        );
+        println!("✓ Synced {count} records (model: {model})");
     }
     Ok(())
 }
 
 async fn cmd_search(config: &KbConfig, query: &str, limit: usize) -> Result<()> {
-    embedder::init().await?;
-    let results = hybrid_search(config, query, limit).await?;
+    let embedder = Arc::new(Embedder::init().await?);
+    let results = hybrid_search(config, embedder, query, limit).await?;
     let results: Vec<_> = results
         .into_iter()
         .filter(|r| !r.content.trim().is_empty())
@@ -300,12 +303,11 @@ fn cmd_changes(
 }
 
 async fn cmd_reindex(config: &KbConfig, vault: &Vault) -> Result<()> {
-    let model = embedder::init().await?;
-    info!(?model, "embedder initialized");
+    let embedder = Arc::new(Embedder::init().await?);
 
     let state = SyncState::open(config)?;
     state.clear_model()?;
-    state.lock_model(embedder::model_name())?;
+    state.lock_model(embedder.model_name())?;
 
     let parquet = ParquetStore::new(config);
     let records = parquet.read_current()?;
@@ -325,8 +327,8 @@ async fn cmd_reindex(config: &KbConfig, vault: &Vault) -> Result<()> {
     if vectors_dir.exists() {
         fs::remove_dir_all(&vectors_dir)?;
     }
-    let vector = VectorStore::new(config);
-    embed_and_upsert(&vector, &records).await?;
+    let vector = VectorStore::new(config, Arc::clone(&embedder));
+    embed_and_upsert(&vector, &embedder, &records).await?;
 
     // Rebuild the evidence graph derived index from the same Parquet records.
     rebuild_graph(config, vault, &records)?;
@@ -334,18 +336,17 @@ async fn cmd_reindex(config: &KbConfig, vault: &Vault) -> Result<()> {
     println!(
         "✓ Reindexed {} records (model: {})",
         records.len(),
-        embedder::model_name()
+        embedder.model_name()
     );
     Ok(())
 }
 
 async fn cmd_reprocess(config: &KbConfig, vault: &Vault) -> Result<()> {
-    let model = embedder::init().await?;
-    info!(?model, "embedder initialized");
+    let embedder = Arc::new(Embedder::init().await?);
 
     let state = SyncState::open(config)?;
     state.clear_model()?;
-    state.lock_model(embedder::model_name())?;
+    state.lock_model(embedder.model_name())?;
 
     // 1. Read all raw records from Parquet
     let parquet = ParquetStore::new(config);
@@ -370,8 +371,8 @@ async fn cmd_reprocess(config: &KbConfig, vault: &Vault) -> Result<()> {
     if vectors_dir.exists() {
         fs::remove_dir_all(&vectors_dir)?;
     }
-    let vector = VectorStore::new(config);
-    embed_and_upsert(&vector, &records).await?;
+    let vector = VectorStore::new(config, Arc::clone(&embedder));
+    embed_and_upsert(&vector, &embedder, &records).await?;
 
     // Rebuild the evidence graph derived index from the post-pipeline records.
     rebuild_graph(config, vault, &records)?;
@@ -379,7 +380,7 @@ async fn cmd_reprocess(config: &KbConfig, vault: &Vault) -> Result<()> {
     println!(
         "✓ Reprocessed {} records through pipeline (model: {})",
         records.len(),
-        embedder::model_name()
+        embedder.model_name()
     );
 
     Ok(())
@@ -552,7 +553,7 @@ fn cmd_graph_rebuild(config: &KbConfig, vault: &Vault) -> Result<()> {
 }
 
 async fn cmd_serve(config: &KbConfig, port: u16) -> Result<()> {
-    embedder::init().await?;
+    let embedder = Arc::new(Embedder::init().await?);
 
     let cfg = config.clone();
     let app = Router::new()
@@ -560,8 +561,11 @@ async fn cmd_serve(config: &KbConfig, port: u16) -> Result<()> {
             "/search",
             get(move |q: Query<SearchQuery>| {
                 let cfg = cfg.clone();
+                let embedder = Arc::clone(&embedder);
                 async move {
-                    let results = hybrid_search(&cfg, &q.q, q.limit).await.unwrap_or_default();
+                    let results = hybrid_search(&cfg, embedder, &q.q, q.limit)
+                        .await
+                        .unwrap_or_default();
                     let hits: Vec<SearchHit> = results
                         .into_iter()
                         .filter(|r| {

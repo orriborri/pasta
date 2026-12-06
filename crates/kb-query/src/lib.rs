@@ -10,9 +10,10 @@
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use kb_core::{EntityRef, KbConfig, Record, RelationKind};
-use kb_storage::{GraphStore, ParquetStore, StoredRelation};
+use kb_storage::{Embedder, GraphStore, ParquetStore, StoredRelation};
 use schemars::JsonSchema;
 use serde::Serialize;
+use std::sync::Arc;
 
 /// A resolved entity with its presence and degree.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -317,11 +318,12 @@ pub fn get_timeline(
 /// Returns error if search fails.
 pub async fn search(
     config: &KbConfig,
+    embedder: Arc<Embedder>,
     query: &str,
     source_filter: Option<&str>,
     limit: usize,
 ) -> Result<Vec<SearchHit>> {
-    let results = kb_storage::hybrid_search(config, query, limit).await?;
+    let results = kb_storage::hybrid_search(config, embedder, query, limit).await?;
     Ok(results
         .into_iter()
         .filter(|r| source_filter.is_none_or(|s| r.source == s))

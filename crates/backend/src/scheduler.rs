@@ -58,7 +58,7 @@ fn run_fetch_cycle(state: AppState) -> Pin<Box<dyn Future<Output = ()> + Send>> 
             let conn = state.connection.lock().await;
             conn.event_tx.clone()
         };
-        crate::fetch_cycle::run(event_tx).await;
+        crate::fetch_cycle::run(event_tx, state.embedder.clone()).await;
     })
 }
 
