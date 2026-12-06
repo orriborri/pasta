@@ -22,7 +22,6 @@ pub enum Command {
     RerunNative { name: String },
     ForceFetch,
     Backfill,
-    Organize,
     /// Request full state
     Sync,
     /// Search the history index

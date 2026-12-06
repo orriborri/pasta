@@ -69,15 +69,6 @@ pub async fn handle(cmd: Command, state: &AppState, tx: &EventTx) {
                 }
             });
         }
-        Command::Organize => {
-            let tx2 = tx.clone();
-            log("vault-organize", "manual organize triggered");
-            tokio::spawn(async move {
-                let _ = crate::vault_organize::repair_links().await;
-                let _ = crate::vault_organize::audit_para().await;
-                let _ = tx2.send(Event::Flash { message: "Vault organize complete".to_string() });
-            });
-        }
         Command::Search { query, source, participant, after, limit } => {
             let tx2 = tx.clone();
             tokio::spawn(async move {

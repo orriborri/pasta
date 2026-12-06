@@ -4,17 +4,6 @@
 use pasta_common::vault::VaultLayout;
 use std::path::Path;
 
-pub async fn organize() -> anyhow::Result<()> {
-    // Vault indexing is owned by kb-engine (`kb sync --source vault`); here we
-    // only run the kb-backed link repair and PARA audit.
-    let fixed = crate::vault_organize::repair_links().await?;
-    eprintln!("  ✓ Links repaired: {} documents updated", fixed);
-    let report = crate::vault_organize::audit_para().await?;
-    eprintln!("  ✓ PARA audit complete");
-    if report.contains("Suggested Moves") { eprintln!("    See vault-audit.md for suggestions"); }
-    Ok(())
-}
-
 pub async fn daily() -> anyhow::Result<()> {
     crate::vault_organize::generate_daily().await?;
     Ok(())
