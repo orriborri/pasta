@@ -16,6 +16,12 @@ How an agent implements one GitHub ticket in this repo.
 - Before committing, run what CI runs: `cargo build --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace`. All three are green on `main`, so any failure is yours to fix. Lints are clippy `pedantic` and `nursery` at warn, so `-D warnings` makes every one of them fatal. For changes to `crates/assistant`, `crates/kb-fetchers`, `crates/common` or the root `Cargo.toml`/`Cargo.lock`, also run what the `Assistant tools` workflow runs: `cargo fmt -p pasta-assistant -- --check`, `cargo test --locked -p pasta-assistant -p kb-fetchers` and `cargo clippy --locked -p pasta-assistant -p kb-fetchers --all-targets -- -D warnings`.
 - CI always runs the `llm-wiki/` tests; if you touch `llm-wiki/`, run `python3 -m unittest discover -s llm-wiki/tests -p 'test_*.py'`.
 
+## Searching
+
+Search with `rg` (ripgrep). It skips `target/` and other ignored files. Use `-w` for whole words, so `rg -wi para` doesn't match "parameter".
+
+After deleting or renaming anything, `rg -w` for each old name and term. Update or remove every hit in code, comments, doc comments, tests and `docs/`. Leave dated historical records alone: `.kiro/specs/`, `openspec/changes/`, and evidence files.
+
 ## When the brief doesn't match the code
 
 If the brief asks for something the code makes impossible (for example, it names a module that isn't compiled or a function that no longer exists), do the rest of the ticket and describe the mismatch in your final report. The coordinator decides what happens to the remainder.
