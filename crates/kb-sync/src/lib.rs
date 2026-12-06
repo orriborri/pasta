@@ -278,7 +278,16 @@ pub async fn rebuild(scope: RebuildScope, embedder: Arc<Embedder>) -> Result<Reb
     }
     let records = kb_pipeline::prepare_evidence(records, &Vault::from_config());
     let state = SyncState::open(&config)?;
-    let text = TextIndex::open(&config)?;
+    let text = match scope {
+        // Recreate the text index so an older on-disk schema is upgraded.
+        // Hashes go first, so a failure after this point leaves nothing that
+        // claims a finished index, and the next sync repopulates it.
+        RebuildScope::All => {
+            state.clear_hashes()?;
+            TextIndex::recreate(&config)?
+        }
+        RebuildScope::GraphOnly => TextIndex::open(&config)?,
+    };
     let vector = VectorStore::new(&config, Arc::clone(&embedder));
     let graph = GraphStore::open(&config)?;
     Indexer::new(embedder, &text, &vector, &graph, &state)

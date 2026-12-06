@@ -77,7 +77,23 @@ impl TextIndex {
         })
     }
 
-    /// Delete every document in the index.
+    /// Delete the index directory and create an empty index with the current
+    /// schema. A full rebuild uses this so an index written with an older
+    /// schema (for example one without `url`) is upgraded, which deleting the
+    /// documents alone would not do.
+    ///
+    /// # Errors
+    /// Returns error if the existing index cannot be removed or a fresh one cannot be created.
+    pub fn recreate(config: &KbConfig) -> Result<Self> {
+        match fs::remove_dir_all(config.index_dir()) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        Self::open(config)
+    }
+
+    /// Delete every document in the index. The on-disk schema is kept.
     ///
     /// # Errors
     /// Returns error if the index writer cannot delete or commit.
@@ -213,5 +229,33 @@ impl TextIndex {
         builder.add_text_field("created_at", STRING | STORED);
         builder.add_text_field("url", STRING | STORED);
         builder.build()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recreate_upgrades_an_index_written_without_url() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = KbConfig {
+            data_dir: dir.path().to_path_buf(),
+        };
+        let mut builder = Schema::builder();
+        for name in ["id", "source", "created_at"] {
+            builder.add_text_field(name, STRING | STORED);
+        }
+        for name in ["title", "content", "author"] {
+            builder.add_text_field(name, TEXT | STORED);
+        }
+        fs::create_dir_all(config.index_dir()).unwrap();
+        Index::create_in_dir(config.index_dir(), builder.build()).unwrap();
+        assert!(TextIndex::open(&config).unwrap().f_url.is_none());
+
+        let index = TextIndex::recreate(&config).unwrap();
+
+        assert!(index.f_url.is_some());
+        assert!(TextIndex::open(&config).unwrap().f_url.is_some());
     }
 }
