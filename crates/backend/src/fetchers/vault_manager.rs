@@ -5,8 +5,6 @@ use std::path::Path;
 use pasta_common::vault::{vault_path, VaultLayout};
 
 pub fn run() {
-    archive_done_tasks();
-    archive_stale_tasks();
     deduplicate_tasks();
     backfill_issue_tags();
     close_merged_mr_tasks();
@@ -39,46 +37,6 @@ fn backfill_issue_tags() {
 
     if tagged > 0 {
         crate::util::log("vault-manager", &format!("tagged {} linear tasks with issue id", tagged));
-    }
-}
-
-fn archive_done_tasks() {
-    let vault = Path::new(vault_path());
-    let layout = VaultLayout::new(vault);
-    let tasks_dir = layout.tasks();
-    let archive_dir = layout.archive();
-    fs::create_dir_all(&archive_dir).ok();
-
-    for path in walk_md_files(&tasks_dir) {
-        if let Ok(content) = fs::read_to_string(&path) {
-            if has_frontmatter_value(&content, "status", "done") {
-                let dest = archive_dir.join(path.file_name().unwrap_or_default());
-                fs::rename(&path, dest).ok();
-            }
-        }
-    }
-}
-
-fn archive_stale_tasks() {
-    let vault = Path::new(vault_path());
-    let layout = VaultLayout::new(vault);
-    let tasks_dir = layout.tasks();
-    let archive_dir = layout.stale_archive();
-    fs::create_dir_all(&archive_dir).ok();
-
-    let mut archived = 0;
-    for path in walk_md_files(&tasks_dir) {
-        if let Ok(content) = fs::read_to_string(&path) {
-            if content.contains("\nstale: true") {
-                let dest = archive_dir.join(path.file_name().unwrap_or_default());
-                if fs::rename(&path, &dest).is_ok() {
-                    archived += 1;
-                }
-            }
-        }
-    }
-    if archived > 0 {
-        crate::util::log("vault-manager", &format!("archived {} stale tasks", archived));
     }
 }
 

@@ -64,8 +64,7 @@ impl VaultFetcher {
             }
         }
 
-        // Areas (2. Areas/) and Resources (3. Resources/) — PARA docs used by
-        // vault organization (link repair, PARA audit).
+        // Areas (2. Areas/) and Resources (3. Resources/)
         for (dir, tag) in [(layout.areas(), "area"), (layout.resources(), "resource")] {
             if dir.exists() {
                 for path in walk_md(&dir) {

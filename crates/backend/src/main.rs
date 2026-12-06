@@ -54,7 +54,6 @@ async fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let has = |flag: &str| args.iter().any(|a| a == flag);
 
-    if has("--organize") { return cli::organize().await; }
     if has("--daily") { return cli::daily().await; }
     if has("--fetch") {
         fetch_cycle::run(None).await;
