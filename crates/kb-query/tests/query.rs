@@ -3,7 +3,8 @@
 
 use chrono::{DateTime, TimeZone, Utc};
 use kb_core::{EntityKind, EntityRef, KbConfig, Kind, Record, RelationKind, Source};
-use kb_storage::{GraphStore, ParquetStore};
+use kb_storage::{Embedder, GraphStore, ParquetStore};
+use std::sync::Arc;
 
 fn at(y: i32, mo: u32, d: u32) -> DateTime<Utc> {
     Utc.with_ymd_and_hms(y, mo, d, 12, 0, 0).unwrap()
@@ -349,8 +350,7 @@ else:
 
 #[tokio::test]
 async fn search_finds_record_offline_with_fake_embedder() {
-    use kb_storage::{Embedder, VectorStore};
-    use std::sync::Arc;
+    use kb_storage::VectorStore;
 
     let temp = TempConfig::new();
     let embedder = Arc::new(Embedder::fake(16));
@@ -369,8 +369,234 @@ async fn search_finds_record_offline_with_fake_embedder() {
         .await
         .unwrap();
 
-    let hits = kb_query::search(&temp.config, embedder, "quarterly budget review", None, 5)
+    let outcome = kb_query::search(
+        &temp.config,
+        embedder,
+        "quarterly budget review",
+        &kb_query::SearchFilter::default(),
+        5,
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome.degraded, None, "a working embedder is not degraded");
+    assert_eq!(
+        outcome.hits.first().map(|h| h.record_id.as_str()),
+        Some("r1")
+    );
+}
+
+/// Embed and index `(id, content, source)` rows in the vector store.
+async fn index_vectors(
+    config: &KbConfig,
+    embedder: &Arc<kb_storage::Embedder>,
+    rows: &[(String, String, String)],
+) {
+    use kb_storage::VectorStore;
+
+    let ids: Vec<String> = rows.iter().map(|r| r.0.clone()).collect();
+    let contents: Vec<String> = rows.iter().map(|r| r.1.clone()).collect();
+    let sources: Vec<String> = rows.iter().map(|r| r.2.clone()).collect();
+    let titles = vec![String::new(); rows.len()];
+    let created = vec!["2026-01-01 00:00".to_string(); rows.len()];
+    let urls = vec![String::new(); rows.len()];
+    let embeddings = embedder.embed_batch(&contents).await.unwrap();
+    VectorStore::new(config, Arc::clone(embedder))
+        .upsert(
+            &ids, &contents, &sources, &titles, &created, &urls, embeddings,
+        )
         .await
         .unwrap();
-    assert_eq!(hits.first().map(|h| h.record_id.as_str()), Some("r1"));
+}
+
+#[tokio::test]
+async fn source_filtered_search_returns_limit_hits_of_that_source() {
+    let temp = TempConfig::new();
+    let embedder = Arc::new(Embedder::fake(16));
+    // Many more vault hits than the limit, so the slack hits can only be found
+    // by looking past the first page of candidates.
+    let mut rows: Vec<(String, String, String)> = (0..40)
+        .map(|i| {
+            (
+                format!("vault-{i}"),
+                format!("budget note {i}"),
+                "vault".to_string(),
+            )
+        })
+        .collect();
+    rows.extend((0..3).map(|i| {
+        (
+            format!("slack-{i}"),
+            format!("budget chat {i}"),
+            "slack".to_string(),
+        )
+    }));
+    index_vectors(&temp.config, &embedder, &rows).await;
+
+    let filter = kb_query::SearchFilter {
+        source: Some("slack".into()),
+        ..Default::default()
+    };
+    let hits = kb_query::search(&temp.config, embedder, "budget", &filter, 3)
+        .await
+        .unwrap()
+        .hits;
+    assert_eq!(hits.len(), 3, "limit hits of the source come back");
+    assert!(hits.iter().all(|h| h.source == "slack"));
+}
+
+#[tokio::test]
+async fn search_falls_back_to_full_text_with_a_degraded_flag_when_vector_search_fails() {
+    let temp = TempConfig::new();
+    let indexed = Arc::new(Embedder::fake(16));
+    index_vectors(
+        &temp.config,
+        &indexed,
+        &[(
+            "r1".into(),
+            "quarterly budget review".into(),
+            "vault".into(),
+        )],
+    )
+    .await;
+    let mut record = rec("r1", Source::Vault, Kind::Doc, at(2026, 1, 1));
+    record.content = "quarterly budget review".into();
+    kb_storage::TextIndex::open(&temp.config)
+        .unwrap()
+        .upsert(&[record])
+        .unwrap();
+
+    // An embedder whose vectors do not match the index cannot run the vector
+    // half of the search. The full-text hits still come back, flagged.
+    let mismatched = Arc::new(Embedder::fake(8));
+    let outcome = kb_query::search(
+        &temp.config,
+        mismatched,
+        "quarterly budget review",
+        &kb_query::SearchFilter::default(),
+        5,
+    )
+    .await
+    .unwrap();
+    assert!(
+        outcome.degraded.is_some(),
+        "a failed vector search is flagged, not swallowed"
+    );
+    let ids: Vec<&str> = outcome.hits.iter().map(|h| h.record_id.as_str()).collect();
+    assert_eq!(ids, vec!["r1"], "full-text hits still come back");
+}
+
+#[tokio::test]
+async fn search_on_an_empty_index_returns_no_hits() {
+    let temp = TempConfig::new();
+    let embedder = Arc::new(Embedder::fake(16));
+    let hits = kb_query::search(
+        &temp.config,
+        embedder,
+        "anything",
+        &kb_query::SearchFilter::default(),
+        5,
+    )
+    .await
+    .unwrap()
+    .hits;
+    assert!(hits.is_empty());
+}
+
+#[tokio::test]
+async fn participant_filter_applies_before_the_limit() {
+    let temp = TempConfig::new();
+    let embedder = Arc::new(Embedder::fake(16));
+    let mut records: Vec<Record> = (0..6)
+        .map(|i| {
+            let mut r = rec(
+                &format!("bob-{i}"),
+                Source::Slack,
+                Kind::Message,
+                at(2026, 1, 1),
+            );
+            r.content = format!("budget thread {i}");
+            r.participants = vec!["bob".into()];
+            r
+        })
+        .collect();
+    let mut alice = rec("alice-1", Source::Slack, Kind::Message, at(2026, 1, 1));
+    alice.content = "budget thread alice".into();
+    alice.participants = vec!["alice".into()];
+    records.push(alice);
+    ParquetStore::new(&temp.config).write(&records).unwrap();
+    let rows: Vec<(String, String, String)> = records
+        .iter()
+        .map(|r| (r.id.clone(), r.content.clone(), r.source.to_string()))
+        .collect();
+    index_vectors(&temp.config, &embedder, &rows).await;
+
+    let filter = kb_query::SearchFilter {
+        participant: Some("alice".into()),
+        ..Default::default()
+    };
+    let hits = kb_query::search(&temp.config, embedder, "budget", &filter, 1)
+        .await
+        .unwrap()
+        .hits;
+    let ids: Vec<&str> = hits.iter().map(|h| h.record_id.as_str()).collect();
+    assert_eq!(ids, vec!["alice-1"]);
+}
+
+#[tokio::test]
+async fn date_filter_applies_before_the_limit() {
+    let temp = TempConfig::new();
+    let embedder = Arc::new(Embedder::fake(16));
+    let mut records: Vec<Record> = (0..6)
+        .map(|i| {
+            let mut r = rec(
+                &format!("jan-{i}"),
+                Source::Slack,
+                Kind::Message,
+                at(2026, 1, 1),
+            );
+            r.content = format!("budget thread {i}");
+            r
+        })
+        .collect();
+    let mut june = rec("june-1", Source::Slack, Kind::Message, at(2026, 6, 1));
+    june.content = "budget thread june".into();
+    records.push(june);
+    ParquetStore::new(&temp.config).write(&records).unwrap();
+    let rows: Vec<(String, String, String)> = records
+        .iter()
+        .map(|r| (r.id.clone(), r.content.clone(), r.source.to_string()))
+        .collect();
+    index_vectors(&temp.config, &embedder, &rows).await;
+
+    let filter = kb_query::SearchFilter {
+        created_after: Some(at(2026, 5, 1)),
+        ..Default::default()
+    };
+    let hits = kb_query::search(&temp.config, embedder, "budget", &filter, 2)
+        .await
+        .unwrap()
+        .hits;
+    let ids: Vec<&str> = hits.iter().map(|h| h.record_id.as_str()).collect();
+    assert_eq!(ids, vec!["june-1"]);
+}
+
+#[test]
+fn entity_refs_and_relation_kinds_parse_in_one_place() {
+    use kb_query::{parse_entity_ref, parse_relation_kind};
+
+    let issue = parse_entity_ref("linear:AB-123").unwrap();
+    assert_eq!(issue, EntityRef::new(EntityKind::LinearIssue, "AB-123"));
+    assert_eq!(issue.canonical(), "linear:AB-123");
+
+    assert!(parse_entity_ref("").is_err(), "empty input");
+    assert!(parse_entity_ref("AB-123").is_err(), "no kind separator");
+    assert!(parse_entity_ref("nope:AB-123").is_err(), "unknown kind");
+    assert!(parse_entity_ref("linear:").is_err(), "empty id");
+
+    assert_eq!(
+        parse_relation_kind("references").unwrap(),
+        RelationKind::References
+    );
+    assert!(parse_relation_kind("").is_err(), "empty kind");
+    assert!(parse_relation_kind("nope").is_err(), "unknown kind");
 }

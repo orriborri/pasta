@@ -1,11 +1,11 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use kb_core::KbConfig;
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::embedder::Embedder;
-use crate::text_index::TextIndex;
-use crate::vector_store::VectorStore;
+use crate::text_index::{TextIndex, TextResult};
+use crate::vector_store::{VectorResult, VectorStore};
 
 /// A unified search result from hybrid (vector + full-text) search.
 pub struct SearchResult {
@@ -24,24 +24,60 @@ const K: f32 = 60.0;
 /// Run vector + full-text in parallel, merge with Reciprocal Rank Fusion.
 ///
 /// # Errors
-/// Returns error if the text index cannot be opened.
-#[allow(clippy::cast_precision_loss)]
+/// Returns error if the text index cannot be opened, or if the vector search
+/// fails (for example the embedder is not ready). A failed vector search is
+/// never reported as an empty result.
 pub async fn hybrid_search(
     config: &KbConfig,
     embedder: Arc<Embedder>,
     query: &str,
     limit: usize,
 ) -> Result<Vec<SearchResult>> {
+    let query_vector = embedder.embed(query).await.context("embed query")?;
+    hybrid_search_by_vector(config, embedder, query, query_vector, limit).await
+}
+
+/// [`hybrid_search`] for a query already embedded as `query_vector`, so a
+/// caller that searches repeatedly embeds the query once.
+///
+/// # Errors
+/// Returns error if the text index cannot be opened or the vector search fails.
+pub async fn hybrid_search_by_vector(
+    config: &KbConfig,
+    embedder: Arc<Embedder>,
+    query: &str,
+    query_vector: Vec<f32>,
+    limit: usize,
+) -> Result<Vec<SearchResult>> {
     let vector_store = VectorStore::new(config, embedder);
     let text_index = TextIndex::open(config)?;
 
-    // Run both searches
     let vector_results = vector_store
-        .search(query, limit * 2)
-        .await
-        .unwrap_or_default();
+        .search_by_vector(query_vector, limit * 2)
+        .await?;
     let text_results = text_index.search(query, limit * 2).unwrap_or_default();
+    Ok(fuse(vector_results, text_results, limit))
+}
 
+/// Full-text search alone, scored the same way as [`hybrid_search`]. For
+/// callers that report a degraded search when the vector half is unavailable.
+///
+/// # Errors
+/// Returns error if the text index cannot be opened.
+pub fn text_search(config: &KbConfig, query: &str, limit: usize) -> Result<Vec<SearchResult>> {
+    let text_results = TextIndex::open(config)?
+        .search(query, limit * 2)
+        .unwrap_or_default();
+    Ok(fuse(Vec::new(), text_results, limit))
+}
+
+/// Merge ranked vector and text hits with Reciprocal Rank Fusion, best first.
+#[allow(clippy::cast_precision_loss)]
+fn fuse(
+    vector_results: Vec<VectorResult>,
+    text_results: Vec<TextResult>,
+    limit: usize,
+) -> Vec<SearchResult> {
     // RRF merge: score = sum(1 / (k + rank)) across result lists
     let mut scores: HashMap<String, (f32, SearchResult)> = HashMap::new();
 
@@ -99,6 +135,5 @@ pub async fn hybrid_search(
             .unwrap_or(std::cmp::Ordering::Equal)
     });
     merged.truncate(limit);
-
-    Ok(merged)
+    merged
 }
