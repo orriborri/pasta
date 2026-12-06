@@ -1,7 +1,10 @@
+pub mod indexer;
+
 use anyhow::Result;
 use chrono::Local;
+use indexer::Indexer;
 use kb_core::{Record, Source, SyncState};
-use kb_storage::{Embedder, ParquetStore, TextIndex, VectorStore};
+use kb_storage::{Embedder, GraphStore, ParquetStore, TextIndex, VectorStore};
 use pasta_common::vault::Vault;
 use std::fmt::Write as _;
 use std::fs;
@@ -188,18 +191,19 @@ async fn index_with_vault_writes(
     // Revisit durable records on every cycle, even when fetch returns no new
     // records. Hashes describe completed indexes, never merely attempted writes.
     let state = SyncState::open(&config)?;
-    let current = parquet.read_current()?;
+    let mounted_vault_root = vault.root().exists().then(|| vault.root());
+    let current: Vec<_> = parquet
+        .read_current()?
+        .into_iter()
+        .filter(|record| !is_removed_vault_note(record, mounted_vault_root))
+        .collect();
     let active_ids: std::collections::HashSet<_> =
         current.iter().map(|record| record.id.clone()).collect();
     let retired: Vec<_> = parquet
         .read_latest()?
         .into_iter()
-        .filter(|record| {
-            !active_ids.contains(&record.id)
-                && state.get_hash(&record.id).as_deref() != Some("retired:v1")
-        })
+        .filter(|record| !active_ids.contains(&record.id))
         .collect();
-    let retired_ids: Vec<_> = retired.iter().map(|record| record.id.clone()).collect();
     let all_records = kb_pipeline::prepare_evidence(current, &vault);
 
     // Entity management
@@ -216,52 +220,26 @@ async fn index_with_vault_writes(
         }
     }
 
-    // Hash filter unchanged records
-    let records: Vec<_> = all_records
-        .into_iter()
-        .filter(|r| {
-            let hash = r.content_hash();
-            state.get_hash(&r.id).as_deref() != Some(hash.as_str())
-        })
-        .collect();
-
-    if records.is_empty() && retired_ids.is_empty() {
-        return Ok(0);
-    }
-    info!(changed = records.len(), "records after hash filter");
-
-    complete_indexing(&state, &records, async {
-        state.lock_model(embedder.model_name())?;
-        let text_index = TextIndex::open(&config)?;
-        text_index.remove_ids(&retired_ids)?;
-        text_index.upsert(&records)?;
-        let vector = VectorStore::new(&config, Arc::clone(&embedder));
-        vector.remove_ids(&retired_ids).await?;
-        embed_and_upsert(&vector, &embedder, &records).await?;
-        let graph = kb_storage::GraphStore::open(&config)?;
-        let relations = kb_pipeline::relations_from_records(&records);
-        graph.replace_records(&retired, &[])?;
-        graph.replace_records(&records, &relations)?;
-        Ok(())
-    })
-    .await?;
-    for record in &retired {
-        state.set_hash(&record.id, "retired:v1")?;
-    }
-    Ok(records.len())
+    let text = TextIndex::open(&config)?;
+    let vector = VectorStore::new(&config, Arc::clone(&embedder));
+    let graph = GraphStore::open(&config)?;
+    Indexer::new(embedder, &text, &vector, &graph, &state)
+        .sync(&all_records, &retired)
+        .await
 }
 
-async fn complete_indexing(
-    state: &SyncState,
-    records: &[Record],
-    write_indexes: impl std::future::Future<Output = Result<()>>,
-) -> Result<usize> {
-    write_indexes.await?;
-    // Partial hash commits are safe: their records have all indexes durable.
-    for record in records {
-        state.set_hash(&record.id, &record.content_hash())?;
-    }
-    Ok(records.len())
+/// A vault note whose file has been deleted. Only records whose URL is a file
+/// under the vault root count: assistant captures are also `Source::Vault` but
+/// have no file. Nothing is retired while the vault root is missing (for
+/// example an unmounted drive), or when the file's existence cannot be checked.
+fn is_removed_vault_note(record: &Record, mounted_vault_root: Option<&Path>) -> bool {
+    let Some(root) = mounted_vault_root else {
+        return false;
+    };
+    let path = Path::new(&record.url);
+    record.source == Source::Vault
+        && path.starts_with(root)
+        && matches!(path.try_exists(), Ok(false))
 }
 
 /// Convenience: fetch + index in one call (full lookback for CLI use).
@@ -568,129 +546,63 @@ fn format_calendar_feed(records: &[&Record]) -> String {
     body
 }
 
-async fn embed_and_upsert(
-    vector: &VectorStore,
-    embedder: &Embedder,
-    records: &[Record],
-) -> Result<()> {
-    for (i, chunk) in records.chunks(50).enumerate() {
-        let texts: Vec<String> = chunk
-            .iter()
-            .map(|r| {
-                if r.title.is_empty() {
-                    r.content.clone()
-                } else {
-                    format!("{}\n{}", r.title, r.content)
-                }
-            })
-            .collect();
-        let ids: Vec<String> = chunk.iter().map(|r| r.id.clone()).collect();
-        let contents: Vec<String> = chunk.iter().map(|r| r.content.clone()).collect();
-        let sources: Vec<String> = chunk.iter().map(|r| r.source.to_string()).collect();
-        let titles: Vec<String> = chunk.iter().map(|r| r.title.clone()).collect();
-        let created_ats: Vec<String> = chunk
-            .iter()
-            .map(|r| r.created_at.format("%Y-%m-%d %H:%M").to_string())
-            .collect();
-        let urls: Vec<String> = chunk.iter().map(|r| r.url.clone()).collect();
-
-        let embeddings = embedder.embed_batch(&texts).await?;
-        vector
-            .upsert(
-                &ids,
-                &contents,
-                &sources,
-                &titles,
-                &created_ats,
-                &urls,
-                embeddings,
-            )
-            .await?;
-        info!(
-            batch = i + 1,
-            total_batches = records.len().div_ceil(50),
-            "embedded"
-        );
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn failed_index_is_retried_from_saved_evidence_after_fetch_cursor_commits() {
-        let directory = std::env::temp_dir().join(format!(
-            "kb-retry-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let config = kb_core::KbConfig {
-            data_dir: directory.clone(),
-        };
-        let state = SyncState::open_staged(&config).unwrap();
-        state.update_window("channel", "1", "2").unwrap();
-        assert!(SyncState::open(&config)
-            .unwrap()
-            .cursor("channel")
-            .is_none());
-        let time = chrono::Utc::now();
-        let record = Record {
-            id: "slack-test".into(),
-            source: Source::Slack,
-            kind: kb_core::Kind::Message,
-            title: "Test".into(),
-            content: "Full source body".into(),
+    fn vault_record(url: &str) -> Record {
+        let now = chrono::Utc::now();
+        Record {
+            id: Record::make_id(Source::Vault, url),
+            source: Source::Vault,
+            kind: kb_core::Kind::Doc,
+            title: String::new(),
+            content: "body".into(),
             author: String::new(),
             participants: vec![],
-            created_at: time,
-            updated_at: time,
-            url: String::new(),
+            created_at: now,
+            updated_at: now,
+            url: url.into(),
             thread_id: String::new(),
             entities: vec![],
             tags: vec![],
-        };
-        let parquet = ParquetStore::new(&config);
-        parquet
-            .write_changed(std::slice::from_ref(&record))
-            .unwrap();
-        state.commit_windows().unwrap();
-        assert_eq!(
-            SyncState::open(&config)
-                .unwrap()
-                .cursor("channel")
-                .as_deref(),
-            Some("2")
-        );
+        }
+    }
 
-        let result = complete_indexing(&state, std::slice::from_ref(&record), async {
-            // Simulate a vector failure after a successful text write.
-            TextIndex::open(&config)?.upsert(std::slice::from_ref(&record))?;
-            anyhow::bail!("injected vector failure")
-        })
-        .await;
-        assert!(result.is_err());
-        assert!(state.get_hash(&record.id).is_none());
+    #[test]
+    fn only_vault_files_missing_under_a_mounted_root_are_removed() {
+        let vault = tempfile::tempdir().unwrap();
+        let present = vault.path().join("present.md");
+        fs::write(&present, "body").unwrap();
+        let missing = vault.path().join("missing.md");
+        let root = Some(vault.path());
 
-        // Restart, with no new fetched records: unfinished saved evidence is
-        // still available and not marked completed.
-        let restarted = SyncState::open(&config).unwrap();
-        let pending: Vec<_> = parquet
-            .read_latest()
-            .unwrap()
-            .into_iter()
-            .filter(|r| restarted.get_hash(&r.id).as_deref() != Some(r.content_hash().as_str()))
-            .collect();
-        assert_eq!(pending.len(), 1);
-        complete_indexing(&restarted, &pending, async { Ok(()) })
-            .await
-            .unwrap();
-        assert_eq!(restarted.get_hash(&record.id), Some(record.content_hash()));
-        let _ = fs::remove_dir_all(directory);
+        assert!(is_removed_vault_note(
+            &vault_record(&missing.to_string_lossy()),
+            root
+        ));
+        assert!(!is_removed_vault_note(
+            &vault_record(&present.to_string_lossy()),
+            root
+        ));
+        // Assistant captures are Source::Vault but have no file.
+        assert!(!is_removed_vault_note(
+            &vault_record("assistant:evidence:42"),
+            root
+        ));
+        // A file outside the configured vault is not this vault's to retire.
+        assert!(!is_removed_vault_note(
+            &vault_record("/elsewhere/missing.md"),
+            root
+        ));
+        // An unmounted vault retires nothing.
+        assert!(!is_removed_vault_note(
+            &vault_record(&missing.to_string_lossy()),
+            None
+        ));
+        let mut slack = vault_record(&missing.to_string_lossy());
+        slack.source = Source::Slack;
+        assert!(!is_removed_vault_note(&slack, root));
     }
 
     #[test]

@@ -19,9 +19,11 @@ pub enum Embedder {
     },
     Ollama,
     /// Deterministic, offline embedder for tests (hashes text into a fixed-size vector).
+    /// `embedded` counts the texts it has embedded, shared by its clones.
     #[cfg(any(test, feature = "test-util"))]
     Fake {
         dims: usize,
+        embedded: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     },
 }
 
@@ -56,8 +58,22 @@ impl Embedder {
     /// A deterministic fake embedder producing vectors of `dims` components.
     #[cfg(any(test, feature = "test-util"))]
     #[must_use]
-    pub const fn fake(dims: usize) -> Self {
-        Self::Fake { dims }
+    pub fn fake(dims: usize) -> Self {
+        Self::Fake {
+            dims,
+            embedded: std::sync::Arc::default(),
+        }
+    }
+
+    /// How many texts this fake embedder and its clones have embedded, so a
+    /// test can prove that nothing was embedded. Always 0 for real embedders.
+    #[cfg(any(test, feature = "test-util"))]
+    #[must_use]
+    pub fn embedded_texts(&self) -> usize {
+        match self {
+            Self::Fake { embedded, .. } => embedded.load(std::sync::atomic::Ordering::SeqCst),
+            _ => 0,
+        }
     }
 
     /// Dimensionality of the vectors this embedder produces.
@@ -67,7 +83,7 @@ impl Embedder {
             Self::OpenAi { .. } => OPENAI_DIMS,
             Self::Ollama => OLLAMA_DIMS,
             #[cfg(any(test, feature = "test-util"))]
-            Self::Fake { dims } => *dims,
+            Self::Fake { dims, .. } => *dims,
         }
     }
 
@@ -103,7 +119,10 @@ impl Embedder {
             Self::OpenAi { key } => embed_openai(texts, key).await,
             Self::Ollama => embed_ollama(texts).await,
             #[cfg(any(test, feature = "test-util"))]
-            Self::Fake { dims } => Ok(texts.iter().map(|t| fake_vector(t, *dims)).collect()),
+            Self::Fake { dims, embedded } => {
+                embedded.fetch_add(texts.len(), std::sync::atomic::Ordering::SeqCst);
+                Ok(texts.iter().map(|t| fake_vector(t, *dims)).collect())
+            }
         }
     }
 }

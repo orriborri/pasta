@@ -16,3 +16,9 @@ tracing = { workspace = true }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+# Tests index with the offline fake embedder and a temporary config file.
+kb-storage = { path = "../kb-storage", features = ["test-util"] }
+pasta-common = { path = "../common", features = ["test-util"] }
+tempfile = "3"
