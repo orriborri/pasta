@@ -1,5 +1,8 @@
-//! Cloud folder listings and reviewed folder-to-`JD ID` mappings. Proposals are
-//! stored with a digest; only an operator approves one. Nothing is copied here.
+//! Cloud folder listings and reviewed folder-to-`JD ID` mappings.
+//!
+//! File-by-file proposals for files no whole-folder mapping covers live in
+//! `folder_mappings::files`. Proposals are stored with a digest; only an operator
+//! approves one. Nothing is copied here.
 use crate::{Registry, Store};
 use anyhow::{bail, Context, Result};
 use chrono::Utc;
@@ -7,10 +10,15 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
+mod files;
 mod migration;
 mod rclone;
+pub use files::{FileEvent, FileProposal, FileRequest};
 pub use migration::FolderVerification;
 pub use rclone::Rclone;
 
@@ -27,7 +35,16 @@ pub struct FolderRequest {
     /// Route to the registry's intake role holder; mutually exclusive with `jd_id`.
     #[serde(default)]
     pub intake: bool,
+    /// File by file: the folder takes no whole-folder copy, and its files get their
+    /// own proposals. Takes no `jd_id` or `intake`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub mixed: bool,
     pub rationale: String,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes fields by reference.
+const fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,7 +58,9 @@ pub struct FolderTarget {
 pub struct FolderPlan {
     pub request: FolderRequest,
     pub registry_hash: String,
-    pub target: FolderTarget,
+    /// The JD ID the whole folder copies into; absent for a mixed folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<FolderTarget>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,6 +85,29 @@ pub struct FolderScan {
     pub remote: String,
     pub scanned_at: String,
     pub folder_count: usize,
+    /// Files recorded by this scan: every file the listing names.
+    pub file_count: usize,
+}
+
+/// A file recorded by the latest scan of a remote.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScannedFile {
+    pub path: String,
+    /// Bytes, or `None` when the provider reports no size (Google-native files).
+    pub size: Option<i64>,
+    pub modified_at: Option<String>,
+}
+
+/// One entry of an `rclone lsjson -R` listing, normalised.
+struct ListedFile {
+    path: String,
+    size: Option<i64>,
+    modified_at: Option<String>,
+}
+
+struct Listing {
+    folders: Vec<String>,
+    files: Vec<ListedFile>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -86,6 +128,9 @@ impl Store {
           CREATE TABLE IF NOT EXISTS folder_tree (
           scan_id INTEGER NOT NULL REFERENCES folder_scans(id), path TEXT NOT NULL,
           PRIMARY KEY(scan_id, path));
+          CREATE TABLE IF NOT EXISTS folder_files (
+          scan_id INTEGER NOT NULL REFERENCES folder_scans(id), path TEXT NOT NULL,
+          size INTEGER, modified_at TEXT, PRIMARY KEY(scan_id, path));
           CREATE TABLE IF NOT EXISTS folder_mappings (
           id TEXT PRIMARY KEY, request_key TEXT UNIQUE NOT NULL, remote TEXT NOT NULL,
           path TEXT NOT NULL, input TEXT NOT NULL, digest TEXT NOT NULL, plan TEXT NOT NULL,
@@ -108,36 +153,58 @@ impl Store {
         )?)
     }
 
-    /// List the cloud folder tree of one remote with `rclone lsjson`, recording an
-    /// immutable snapshot. A failed or unstartable listing records nothing.
+    /// List one remote with `rclone lsjson -R`, recording an immutable snapshot of its
+    /// folders and files. Every file is recorded, even under an approved whole-folder
+    /// mapping, because a file proposal takes precedence over its folder's mapping and
+    /// folders can be approved after the scan. A failed or unstartable listing records
+    /// nothing.
     /// # Errors
     /// Rejects invalid remote names, failed or timed-out listings, and malformed output.
     pub async fn scan_folders(&mut self, remote: &str, rclone: &Rclone) -> Result<FolderScan> {
         valid_remote(remote)?;
         self.folder_schema()?;
-        let folders = parse_lsjson(&rclone.list_folders(remote).await?)?;
+        let listing = parse_lsjson(&rclone.list_tree(remote).await?)?;
         let scanned_at = Utc::now().to_rfc3339();
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
             "INSERT INTO folder_scans(remote,scanned_at,folder_count) VALUES (?1,?2,?3)",
-            params![remote, scanned_at, i64::try_from(folders.len())?],
+            params![remote, scanned_at, i64::try_from(listing.folders.len())?],
         )?;
         let id = tx.last_insert_rowid();
-        for path in &folders {
+        for path in &listing.folders {
             tx.execute(
                 "INSERT INTO folder_tree(scan_id,path) VALUES (?1,?2)",
                 params![id, path],
             )?;
         }
-        record_event(&tx, None, Some(id), "scan", &folders.len().to_string())?;
+        {
+            let mut insert = tx.prepare(
+                "INSERT INTO folder_files(scan_id,path,size,modified_at) VALUES (?1,?2,?3,?4)",
+            )?;
+            for file in &listing.files {
+                insert.execute(params![id, file.path, file.size, file.modified_at])?;
+            }
+        }
+        record_event(
+            &tx,
+            None,
+            Some(id),
+            "scan",
+            &format!(
+                "{} folders, {} files",
+                listing.folders.len(),
+                listing.files.len()
+            ),
+        )?;
         tx.commit()?;
         Ok(FolderScan {
             id,
             remote: remote.into(),
             scanned_at,
-            folder_count: folders.len(),
+            folder_count: listing.folders.len(),
+            file_count: listing.files.len(),
         })
     }
 
@@ -148,15 +215,7 @@ impl Store {
         if !self.folder_tables_exist()? {
             return Ok(vec![]);
         }
-        let latest: Option<i64> = self
-            .0
-            .query_row(
-                "SELECT id FROM folder_scans WHERE remote=?1 ORDER BY id DESC LIMIT 1",
-                [remote],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let Some(scan_id) = latest else {
+        let Some(scan_id) = self.latest_scan_id(remote)? else {
             return Ok(vec![]);
         };
         let mut query = self
@@ -166,6 +225,42 @@ impl Store {
             .query_map([scan_id], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(paths)
+    }
+
+    /// Files recorded by the latest scan of a remote, sorted by path.
+    /// # Errors
+    /// Returns database errors.
+    pub fn scanned_files(&self, remote: &str) -> Result<Vec<ScannedFile>> {
+        if !self.folder_tables_exist()? {
+            return Ok(vec![]);
+        }
+        let Some(scan_id) = self.latest_scan_id(remote)? else {
+            return Ok(vec![]);
+        };
+        let mut query = self.0.prepare(
+            "SELECT path,size,modified_at FROM folder_files WHERE scan_id=?1 ORDER BY path",
+        )?;
+        let files = query
+            .query_map([scan_id], |row| {
+                Ok(ScannedFile {
+                    path: row.get(0)?,
+                    size: row.get(1)?,
+                    modified_at: row.get(2)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(files)
+    }
+
+    fn latest_scan_id(&self, remote: &str) -> Result<Option<i64>> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT id FROM folder_scans WHERE remote=?1 ORDER BY id DESC LIMIT 1",
+                [remote],
+                |row| row.get(0),
+            )
+            .optional()?)
     }
 
     /// Preview a proposed folder mapping against the `JDex` registry; makes no
@@ -369,26 +464,71 @@ impl Store {
 }
 
 /// Parse `rclone lsjson` output into sorted, unique, canonical folder paths.
-fn parse_lsjson(bytes: &[u8]) -> Result<Vec<String>> {
+fn parse_lsjson(bytes: &[u8]) -> Result<Listing> {
     #[derive(Deserialize)]
     struct Item {
         #[serde(rename = "Path")]
         path: String,
+        #[serde(rename = "IsDir")]
+        is_dir: bool,
+        #[serde(rename = "Size")]
+        size: Option<i64>,
+        #[serde(rename = "ModTime")]
+        mod_time: Option<String>,
     }
     let items: Vec<Item> = serde_json::from_slice(bytes).context("invalid rclone lsjson output")?;
     let mut folders = BTreeSet::new();
+    let mut files = BTreeMap::new();
     for item in items {
-        folders.insert(normalize_path(&item.path)?);
+        let path = normalize_path(&item.path)?;
+        if item.is_dir {
+            folders.insert(path);
+        } else {
+            // Negative sizes mean the provider does not report one.
+            let size = item.size.filter(|size| *size >= 0);
+            let modified_at = item.mod_time.filter(|time| !time.is_empty());
+            files.insert(
+                path.clone(),
+                ListedFile {
+                    path,
+                    size,
+                    modified_at,
+                },
+            );
+        }
     }
-    Ok(folders.into_iter().collect())
+    if files.keys().any(|path| folders.contains(path)) {
+        bail!("rclone listing names the same path as a file and a folder");
+    }
+    Ok(Listing {
+        folders: folders.into_iter().collect(),
+        files: files.into_values().collect(),
+    })
 }
 
-fn resolve_target(registry: &Registry, request: &FolderRequest) -> Result<FolderTarget> {
-    let entry = match (&request.jd_id, request.intake) {
+/// The target of a folder request: `None` for a mixed folder, which copies nothing whole.
+fn resolve_target(registry: &Registry, request: &FolderRequest) -> Result<Option<FolderTarget>> {
+    if request.mixed {
+        if request.jd_id.is_some() || request.intake {
+            bail!("a mixed folder takes no JD ID or intake; each of its files gets a proposal");
+        }
+        return Ok(None);
+    }
+    resolve_route(registry, request.jd_id.as_deref(), request.intake).map(Some)
+}
+
+/// The approved or management registry entry a filing goes to: exactly one of an
+/// exact `JD ID` or the intake role holder.
+pub(super) fn resolve_route(
+    registry: &Registry,
+    jd_id: Option<&str>,
+    intake: bool,
+) -> Result<FolderTarget> {
+    let entry = match (jd_id, intake) {
         (Some(jd), false) => registry
             .entries
             .iter()
-            .find(|entry| entry.jd_id == *jd)
+            .find(|entry| entry.jd_id == jd)
             .context("JD ID is not in the JDex registry")?,
         (None, true) => {
             let holders: Vec<_> = registry
@@ -408,7 +548,7 @@ fn resolve_target(registry: &Registry, request: &FolderRequest) -> Result<Folder
     };
     if !matches!(entry.state.as_deref(), Some("approved" | "management")) {
         bail!(
-            "JD ID {} is not approved or management; folder mappings need an approved JD ID",
+            "JD ID {} is not approved or management; filings need an approved JD ID",
             entry.jd_id
         );
     }
@@ -446,7 +586,7 @@ fn valid_remote(remote: &str) -> Result<()> {
 }
 
 /// Canonical relative folder path: no leading or trailing slash, no empty, `.` or `..` parts.
-fn normalize_path(path: &str) -> Result<String> {
+pub(super) fn normalize_path(path: &str) -> Result<String> {
     let trimmed = path.trim_matches('/');
     if trimmed.is_empty()
         || trimmed.chars().any(char::is_control)
@@ -459,11 +599,11 @@ fn normalize_path(path: &str) -> Result<String> {
     Ok(trimmed.to_owned())
 }
 
-fn hash(bytes: &[u8]) -> String {
+pub(super) fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-fn record_event(
+pub(super) fn record_event(
     db: &Connection,
     mapping_id: Option<&str>,
     scan_id: Option<i64>,
@@ -477,7 +617,7 @@ fn record_event(
     Ok(())
 }
 
-fn read_mapping(db: &Connection, id: &str) -> Result<FolderMapping> {
+pub(super) fn read_mapping(db: &Connection, id: &str) -> Result<FolderMapping> {
     let (digest, plan, state): (String, String, String) = db
         .query_row(
             "SELECT digest,plan,state FROM folder_mappings WHERE id=?1",

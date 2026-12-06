@@ -3,7 +3,7 @@ use anyhow::{bail, Result};
 use chrono::{DateTime, Utc};
 use clap::{Parser, Subcommand};
 use pasta_assistant::{
-    folder_mappings::{FolderRequest, Rclone},
+    folder_mappings::{FileRequest, FolderRequest, Rclone},
     gmail_labels::{Gog, LabelContext, LabelRequest},
     jd_proposals::JdProposalRequest,
     Registry, Store, TaskEdit,
@@ -82,6 +82,11 @@ enum Command {
         #[command(subcommand)]
         command: FolderCommand,
     },
+    /// File-by-file filing proposals for files no whole-folder mapping covers.
+    Files {
+        #[command(subcommand)]
+        command: FileCommand,
+    },
     /// Proposed JD IDs for the `JDex` registry. Proposing is open to agents; approval is not.
     Registry {
         #[command(subcommand)]
@@ -120,7 +125,7 @@ enum RegistryCommand {
 }
 #[derive(Subcommand)]
 enum FolderCommand {
-    /// Record the folder tree of an rclone remote (`rclone lsjson --dirs-only -R`).
+    /// Record the folder tree and files of an rclone remote (`rclone lsjson -R`).
     Scan {
         #[arg(long)]
         remote: String,
@@ -164,6 +169,30 @@ enum FolderCommand {
         id: String,
         #[arg(long)]
         log: PathBuf,
+    },
+}
+#[derive(Subcommand)]
+enum FileCommand {
+    /// Preview a `FileRequest` JSON from stdin; no provider writes.
+    Preview {
+        #[arg(long)]
+        registry: PathBuf,
+    },
+    /// Operator approval of the exact reviewed digest (not exposed through MCP).
+    Approve {
+        id: String,
+        #[arg(long)]
+        digest: String,
+    },
+    Reject {
+        id: String,
+    },
+    Show {
+        id: String,
+    },
+    List {
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
     },
 }
 #[derive(Subcommand)]
@@ -233,6 +262,27 @@ async fn folder_command(store: &mut Store, command: FolderCommand) -> Result<ser
             serde_json::to_value(store.verify_folder_mapping(&id, &log)?)?
         }
         FolderCommand::Plan { .. } => unreachable!("main prints the plan script itself"),
+    })
+}
+fn file_command(store: &mut Store, command: FileCommand) -> Result<serde_json::Value> {
+    Ok(match command {
+        FileCommand::Preview { registry } => {
+            let mut input = String::new();
+            std::io::stdin()
+                .take(1024 * 1024 + 1)
+                .read_to_string(&mut input)?;
+            if input.len() > 1024 * 1024 {
+                bail!("file proposal request exceeds 1 MiB");
+            }
+            let request: FileRequest = serde_json::from_str(&input)?;
+            serde_json::to_value(store.preview_file_proposal(&registry, &request)?)?
+        }
+        FileCommand::Approve { id, digest } => {
+            serde_json::to_value(store.approve_file_proposal(&id, &digest)?)?
+        }
+        FileCommand::Reject { id } => serde_json::to_value(store.reject_file_proposal(&id)?)?,
+        FileCommand::Show { id } => serde_json::to_value(store.file_proposal(&id)?)?,
+        FileCommand::List { limit } => serde_json::to_value(store.file_proposals(limit)?)?,
     })
 }
 fn registry_command(store: &mut Store, command: RegistryCommand) -> Result<serde_json::Value> {
@@ -348,6 +398,7 @@ async fn main() -> Result<()> {
     let result = match cli.command {
         Command::Labels { command } => label_command(&mut store, command).await?,
         Command::Folders { command } => folder_command(&mut store, command).await?,
+        Command::Files { command } => file_command(&mut store, command)?,
         Command::Registry { command } => registry_command(&mut store, command)?,
         Command::Capture { source, source_id } => {
             let mut text = String::new();
