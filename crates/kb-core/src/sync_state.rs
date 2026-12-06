@@ -148,6 +148,20 @@ impl SyncState {
         .ok()
     }
 
+    /// Forget every stored content hash, so the next sync indexes every record.
+    ///
+    /// # Errors
+    /// Returns error if database write fails.
+    ///
+    /// # Panics
+    /// Panics if the connection mutex is poisoned.
+    pub fn clear_hashes(&self) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM content_hashes", [])?;
+        drop(conn);
+        Ok(())
+    }
+
     /// Store content hash for a record.
     ///
     /// # Errors

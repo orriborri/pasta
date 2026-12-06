@@ -12,6 +12,8 @@ pub enum Source {
     Git,
     Gdocs,
     Calendar,
+    /// Vault notes, and also assistant captures (URL `assistant:evidence:<id>`),
+    /// which are not files. Check the URL before treating a `Vault` record as a file.
     Vault,
 }
 

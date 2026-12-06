@@ -2,7 +2,7 @@ pub mod indexer;
 
 use anyhow::Result;
 use chrono::Local;
-use indexer::Indexer;
+use indexer::{Indexer, RebuildReport, RebuildScope};
 use kb_core::{Record, Source, SyncState};
 use kb_storage::{Embedder, GraphStore, ParquetStore, TextIndex, VectorStore};
 use pasta_common::vault::Vault;
@@ -255,6 +255,44 @@ pub async fn run(sources: &[&str], embedder: Arc<Embedder>) -> Result<usize> {
     }
     let records = fetch_with_lookback(sources, 30).await?;
     index(records, embedder).await
+}
+
+/// Rebuild the derived indexes from the records stored in Parquet.
+///
+/// Used by `kb reindex`, `kb reprocess` and `kb graph-rebuild`. Evidence is
+/// prepared once, here. When Parquet holds no records, nothing is written and
+/// the report is all zeros.
+///
+/// # Errors
+/// Returns error if the records cannot be read or any index write fails.
+pub async fn rebuild(scope: RebuildScope, embedder: Arc<Embedder>) -> Result<RebuildReport> {
+    let config = pasta_common::config::kb_config();
+    let records = ParquetStore::new(&config).read_current()?;
+    info!(count = records.len(), "records read from parquet");
+    if records.is_empty() {
+        return Ok(RebuildReport {
+            records: 0,
+            entities: 0,
+            relations: 0,
+        });
+    }
+    let records = kb_pipeline::prepare_evidence(records, &Vault::from_config());
+    let state = SyncState::open(&config)?;
+    let text = match scope {
+        // Recreate the text index so an older on-disk schema is upgraded.
+        // Hashes go first, so a failure after this point leaves nothing that
+        // claims a finished index, and the next sync repopulates it.
+        RebuildScope::All => {
+            state.clear_hashes()?;
+            TextIndex::recreate(&config)?
+        }
+        RebuildScope::GraphOnly => TextIndex::open(&config)?,
+    };
+    let vector = VectorStore::new(&config, Arc::clone(&embedder));
+    let graph = GraphStore::open(&config)?;
+    Indexer::new(embedder, &text, &vector, &graph, &state)
+        .rebuild(&records, scope)
+        .await
 }
 
 /// Write all `.feeds/` markdown files from fetched records, grouped by source.

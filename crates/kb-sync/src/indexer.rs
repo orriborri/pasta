@@ -10,6 +10,23 @@ use tracing::info;
 /// Hash recorded for a record whose indexes were cleared because it was retired.
 const RETIRED_HASH: &str = "retired:v1";
 
+/// What a full rebuild clears and repopulates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RebuildScope {
+    /// The model lock, content hashes, text and vector indexes and the graph.
+    All,
+    /// The evidence graph only.
+    GraphOnly,
+}
+
+/// Counts reported after a full rebuild.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RebuildReport {
+    pub records: usize,
+    pub entities: usize,
+    pub relations: usize,
+}
+
 /// Brings the three indexes and the saved content hashes into agreement.
 pub struct Indexer<'a> {
     embedder: Arc<Embedder>,
@@ -72,6 +89,46 @@ impl<'a> Indexer<'a> {
             self.state.set_hash(&record.id, &record.content_hash())?;
         }
         Ok(changed.len())
+    }
+
+    /// Full rebuild from `records`, which must already be prepared as evidence.
+    /// Unlike [`Indexer::sync`], nothing is skipped: every record is written.
+    ///
+    /// `All` clears the model lock, every content hash, the text and vector
+    /// indexes and the graph, then writes them all and saves a hash per record.
+    /// Hashes are cleared first, so a rebuild that fails part way leaves no
+    /// hashes that claim a finished index, and a later sync repairs it.
+    /// `GraphOnly` rewrites the graph and leaves the text and vector indexes and
+    /// the hashes untouched. It embeds nothing.
+    ///
+    /// # Errors
+    /// Returns an error if the model lock, an index write or a hash write fails.
+    pub async fn rebuild(&self, records: &[Record], scope: RebuildScope) -> Result<RebuildReport> {
+        info!(records = records.len(), ?scope, "rebuilding");
+        let relations = kb_pipeline::relations_from_records(records);
+        match scope {
+            RebuildScope::All => {
+                self.state.clear_model()?;
+                self.state.lock_model(self.embedder.model_name())?;
+                self.state.clear_hashes()?;
+                self.text.clear()?;
+                self.text.upsert(records)?;
+                self.vector.clear()?;
+                embed_and_upsert(self.vector, self.embedder.as_ref(), records).await?;
+                self.graph.replace_all(records, &relations)?;
+                for record in records {
+                    self.state.set_hash(&record.id, &record.content_hash())?;
+                }
+            }
+            RebuildScope::GraphOnly => {
+                self.graph.replace_all(records, &relations)?;
+            }
+        }
+        Ok(RebuildReport {
+            records: records.len(),
+            entities: self.graph.entity_count()?,
+            relations: self.graph.relation_count()?,
+        })
     }
 
     async fn write_indexes(&self, changed: &[Record], retired: &[Record]) -> Result<()> {
@@ -139,7 +196,7 @@ async fn embed_and_upsert(
 mod tests {
     use super::*;
     use chrono::Utc;
-    use kb_core::{KbConfig, Kind, Source};
+    use kb_core::{EntityKind, EntityRef, KbConfig, Kind, Source};
     use std::fs;
 
     const DIMS: usize = 8;
@@ -324,6 +381,168 @@ mod tests {
         let edited = vec![record("slack-a", "alpha, edited"), first[1].clone()];
         assert_eq!(indexer.sync(&edited, &[]).await.unwrap(), 1);
         assert_eq!(embedder.embedded_texts(), 3);
+    }
+
+    /// What a full rebuild should answer the same way as an incremental sync.
+    async fn assert_same_indexes(a: &Stores, b: &Stores, evidence: &[&str]) {
+        for query in ["budget", "kayak", "beta", "gamma"] {
+            let mut text_a: Vec<String> = a
+                .text
+                .search(query, 10)
+                .unwrap()
+                .into_iter()
+                .map(|hit| hit.id)
+                .collect();
+            let mut text_b: Vec<String> = b
+                .text
+                .search(query, 10)
+                .unwrap()
+                .into_iter()
+                .map(|hit| hit.id)
+                .collect();
+            text_a.sort();
+            text_b.sort();
+            assert_eq!(text_a, text_b, "text search for {query}");
+
+            let mut vector_a = a.vector_ids_for(query).await;
+            let mut vector_b = b.vector_ids_for(query).await;
+            vector_a.sort();
+            vector_b.sort();
+            assert_eq!(vector_a, vector_b, "vector search for {query}");
+        }
+        for id in evidence {
+            let mut relations_a: Vec<String> = a
+                .graph
+                .relations_by_evidence(id)
+                .unwrap()
+                .iter()
+                .map(|r| format!("{r:?}"))
+                .collect();
+            let mut relations_b: Vec<String> = b
+                .graph
+                .relations_by_evidence(id)
+                .unwrap()
+                .iter()
+                .map(|r| format!("{r:?}"))
+                .collect();
+            relations_a.sort();
+            relations_b.sort();
+            assert_eq!(relations_a, relations_b, "graph relations for {id}");
+        }
+        // Entity rows are not compared: sync leaves the rows of retired records
+        // in place, while a rebuild starts from none. Relations and degrees
+        // are what queries read.
+        let issue = EntityRef::new(EntityKind::LinearIssue, "AB-123");
+        assert_eq!(
+            a.graph.entity_degree(&issue).unwrap(),
+            b.graph.entity_degree(&issue).unwrap()
+        );
+        assert_eq!(
+            a.graph.relation_count().unwrap(),
+            b.graph.relation_count().unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn full_rebuild_gives_the_same_indexes_as_an_incremental_sync() {
+        let dir_a = tempfile::tempdir().unwrap();
+        let dir_b = tempfile::tempdir().unwrap();
+        let config_a = KbConfig {
+            data_dir: dir_a.path().to_path_buf(),
+        };
+        let config_b = KbConfig {
+            data_dir: dir_b.path().to_path_buf(),
+        };
+        let embedder_a = Arc::new(Embedder::fake(DIMS));
+        let embedder_b = Arc::new(Embedder::fake(DIMS));
+        let note = vault_note(&dir_a.path().join("note.md"), "quarterly budget review");
+        let gone = record("slack-gone", "kayak rota for the spring");
+        let beta_draft = record("slack-b", "beta draft");
+        let beta_final = record("slack-b", "beta final");
+        let gamma = record("slack-c", "gamma launch");
+        let final_records = vec![note.clone(), beta_final.clone(), gamma.clone()];
+
+        // Incremental: add, edit and retire over three syncs.
+        let stores_a = Stores::open(&config_a, &embedder_a).unwrap();
+        let indexer_a = stores_a.indexer(&embedder_a);
+        indexer_a
+            .sync(&[note.clone(), gone.clone(), beta_draft], &[])
+            .await
+            .unwrap();
+        indexer_a
+            .sync(
+                &[note.clone(), beta_final.clone()],
+                std::slice::from_ref(&gone),
+            )
+            .await
+            .unwrap();
+        indexer_a.sync(&final_records, &[]).await.unwrap();
+
+        // Full rebuild of the same final records, over a directory that was never synced.
+        let stores_b = Stores::open(&config_b, &embedder_b).unwrap();
+        let rebuilt = stores_b
+            .indexer(&embedder_b)
+            .rebuild(&final_records, RebuildScope::All)
+            .await
+            .unwrap();
+
+        assert_eq!(rebuilt.records, 3);
+        assert_eq!(embedder_b.embedded_texts(), 3);
+        assert!(stores_b.text.search("kayak", 5).unwrap().is_empty());
+        // A rebuild has no retired list, so it saves no retired marker; only the
+        // hashes of current records must agree.
+        for record in &final_records {
+            assert_eq!(
+                stores_a.state.get_hash(&record.id),
+                stores_b.state.get_hash(&record.id),
+                "hash for {}",
+                record.id
+            );
+        }
+        assert_same_indexes(
+            &stores_a,
+            &stores_b,
+            &[&note.id, &beta_final.id, &gamma.id, &gone.id],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn graph_only_rebuild_embeds_nothing_and_keeps_text_vector_and_hashes() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = KbConfig {
+            data_dir: dir.path().to_path_buf(),
+        };
+        let embedder = Arc::new(Embedder::fake(DIMS));
+        let note = vault_note(&dir.path().join("note.md"), "quarterly budget review");
+        let stores = Stores::open(&config, &embedder).unwrap();
+        let indexer = stores.indexer(&embedder);
+        indexer
+            .sync(std::slice::from_ref(&note), &[])
+            .await
+            .unwrap();
+        let embedded_before = embedder.embedded_texts();
+
+        // Wipe the graph by hand, then rebuild only it.
+        stores.graph.replace_all(&[], &[]).unwrap();
+        assert!(stores
+            .graph
+            .relations_by_evidence(&note.id)
+            .unwrap()
+            .is_empty());
+        indexer
+            .rebuild(std::slice::from_ref(&note), RebuildScope::GraphOnly)
+            .await
+            .unwrap();
+
+        assert!(!stores
+            .graph
+            .relations_by_evidence(&note.id)
+            .unwrap()
+            .is_empty());
+        assert_eq!(embedder.embedded_texts(), embedded_before);
+        assert_eq!(stores.text.search("budget", 5).unwrap().len(), 1);
+        assert_eq!(stores.state.get_hash(&note.id), Some(note.content_hash()));
     }
 
     #[tokio::test]

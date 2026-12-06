@@ -123,6 +123,18 @@ impl VectorStore {
         Ok(())
     }
 
+    /// Delete the whole vector index directory. The next upsert creates it again.
+    ///
+    /// # Errors
+    /// Returns an error if the directory exists but cannot be removed.
+    pub fn clear(&self) -> Result<()> {
+        match std::fs::remove_dir_all(&self.db_path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
     /// Remove superseded record identities without discarding other vectors.
     ///
     /// # Errors

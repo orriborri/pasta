@@ -1,13 +1,11 @@
 use anyhow::Result;
 use axum::{extract::Query, routing::get, Json, Router};
 use clap::{Parser, Subcommand};
-use kb_core::{KbConfig, Record, SyncState};
-use kb_storage::{hybrid_search, Embedder, GraphStore, ParquetStore, TextIndex, VectorStore};
-use pasta_common::vault::Vault;
+use kb_core::{KbConfig, Record};
+use kb_storage::{hybrid_search, Embedder, ParquetStore};
+use kb_sync::indexer::RebuildScope;
 use serde::{Deserialize, Serialize};
-use std::fs;
 use std::sync::Arc;
-use tracing::info;
 
 #[derive(Parser)]
 #[command(name = "kb", about = "Knowledge base engine")]
@@ -130,9 +128,9 @@ async fn main() -> Result<()> {
             limit,
             json,
         } => cmd_changes(&config, cursor.as_deref(), source.as_deref(), limit, json),
-        Cmd::Reindex => cmd_reindex(&config, &Vault::from_config()).await,
-        Cmd::GraphRebuild => cmd_graph_rebuild(&config, &Vault::from_config()),
-        Cmd::Reprocess => cmd_reprocess(&config, &Vault::from_config()).await,
+        Cmd::Reindex => cmd_reindex().await,
+        Cmd::GraphRebuild => cmd_graph_rebuild().await,
+        Cmd::Reprocess => cmd_reprocess().await,
         Cmd::Serve { port } => cmd_serve(&config, port).await,
         Cmd::Entity { entity, json } => cmd_entity(&config, &entity, json),
         Cmd::Related {
@@ -153,71 +151,6 @@ async fn main() -> Result<()> {
             json,
         } => cmd_timeline(&config, &entity, limit, json),
     }
-}
-
-/// Shared: embed records in batches and upsert to `LanceDB`.
-async fn embed_and_upsert(
-    vector: &VectorStore,
-    embedder: &Embedder,
-    records: &[Record],
-) -> Result<()> {
-    for (i, chunk) in records.chunks(50).enumerate() {
-        let texts: Vec<String> = chunk
-            .iter()
-            .map(|r| {
-                if r.title.is_empty() {
-                    r.content.clone()
-                } else {
-                    format!("{}\n{}", r.title, r.content)
-                }
-            })
-            .collect();
-        let ids: Vec<String> = chunk.iter().map(|r| r.id.clone()).collect();
-        let contents: Vec<String> = chunk.iter().map(|r| r.content.clone()).collect();
-        let sources: Vec<String> = chunk.iter().map(|r| r.source.to_string()).collect();
-        let titles: Vec<String> = chunk.iter().map(|r| r.title.clone()).collect();
-        let created_ats: Vec<String> = chunk
-            .iter()
-            .map(|r| r.created_at.format("%Y-%m-%d %H:%M").to_string())
-            .collect();
-        let urls: Vec<String> = chunk.iter().map(|r| r.url.clone()).collect();
-
-        let embeddings = embedder.embed_batch(&texts).await?;
-        vector
-            .upsert(
-                &ids,
-                &contents,
-                &sources,
-                &titles,
-                &created_ats,
-                &urls,
-                embeddings,
-            )
-            .await?;
-        info!(
-            batch = i + 1,
-            total_batches = records.len().div_ceil(50),
-            "embedded"
-        );
-    }
-    Ok(())
-}
-
-/// Rebuild the evidence graph (`graph.db`) from records. Derives relations
-/// deterministically and fully rebuilds the derived index. Called by reindex and
-/// reprocess so the graph never diverges from Parquet.
-fn rebuild_graph(config: &KbConfig, vault: &Vault, records: &[Record]) -> Result<()> {
-    kb_storage::remove_graph_db(config)?;
-    let prepared = kb_pipeline::prepare_evidence(records.to_vec(), vault);
-    let relations = kb_pipeline::relations_from_records(&prepared);
-    let graph = GraphStore::open(config)?;
-    graph.rebuild(records, &relations)?;
-    info!(
-        entities = graph.entity_count()?,
-        relations = graph.relation_count()?,
-        "graph rebuilt"
-    );
-    Ok(())
 }
 
 async fn cmd_sync(source_filter: Option<&str>) -> Result<()> {
@@ -302,87 +235,32 @@ fn cmd_changes(
     Ok(())
 }
 
-async fn cmd_reindex(config: &KbConfig, vault: &Vault) -> Result<()> {
+/// Rebuild every derived index from Parquet.
+async fn cmd_reindex() -> Result<()> {
     let embedder = Arc::new(Embedder::init().await?);
-
-    let state = SyncState::open(config)?;
-    state.clear_model()?;
-    state.lock_model(embedder.model_name())?;
-
-    let parquet = ParquetStore::new(config);
-    let records = parquet.read_current()?;
-    info!(count = records.len(), "records read from parquet");
-
-    if records.is_empty() {
+    let model = embedder.model_name();
+    let report = kb_sync::rebuild(RebuildScope::All, embedder).await?;
+    if report.records == 0 {
         println!("No records in Parquet to reindex.");
-        return Ok(());
+    } else {
+        println!("✓ Reindexed {} records (model: {model})", report.records);
     }
-
-    let text_index = TextIndex::clear(config)?;
-    let records = kb_pipeline::prepare_evidence(records, vault);
-    text_index.upsert(&records)?;
-    info!("tantivy rebuilt");
-
-    let vectors_dir = config.vectors_dir();
-    if vectors_dir.exists() {
-        fs::remove_dir_all(&vectors_dir)?;
-    }
-    let vector = VectorStore::new(config, Arc::clone(&embedder));
-    embed_and_upsert(&vector, &embedder, &records).await?;
-
-    // Rebuild the evidence graph derived index from the same Parquet records.
-    rebuild_graph(config, vault, &records)?;
-
-    println!(
-        "✓ Reindexed {} records (model: {})",
-        records.len(),
-        embedder.model_name()
-    );
     Ok(())
 }
 
-async fn cmd_reprocess(config: &KbConfig, vault: &Vault) -> Result<()> {
+/// Rebuild every derived index from Parquet, after the evidence pipeline runs.
+async fn cmd_reprocess() -> Result<()> {
     let embedder = Arc::new(Embedder::init().await?);
-
-    let state = SyncState::open(config)?;
-    state.clear_model()?;
-    state.lock_model(embedder.model_name())?;
-
-    // 1. Read all raw records from Parquet
-    let parquet = ParquetStore::new(config);
-    let records = parquet.read_current()?;
-    info!(count = records.len(), "records read from parquet");
-
-    if records.is_empty() {
+    let model = embedder.model_name();
+    let report = kb_sync::rebuild(RebuildScope::All, embedder).await?;
+    if report.records == 0 {
         println!("No records in Parquet to reprocess.");
-        return Ok(());
+    } else {
+        println!(
+            "✓ Reprocessed {} records through pipeline (model: {model})",
+            report.records
+        );
     }
-
-    // Keep one complete derived record per evidence ID.
-    let records = kb_pipeline::prepare_evidence(records, vault);
-
-    // 3. Rebuild Tantivy
-    let text_index = TextIndex::clear(config)?;
-    text_index.upsert(&records)?;
-    info!("tantivy rebuilt");
-
-    // 4. Rebuild LanceDB
-    let vectors_dir = config.vectors_dir();
-    if vectors_dir.exists() {
-        fs::remove_dir_all(&vectors_dir)?;
-    }
-    let vector = VectorStore::new(config, Arc::clone(&embedder));
-    embed_and_upsert(&vector, &embedder, &records).await?;
-
-    // Rebuild the evidence graph derived index from the post-pipeline records.
-    rebuild_graph(config, vault, &records)?;
-
-    println!(
-        "✓ Reprocessed {} records through pipeline (model: {})",
-        records.len(),
-        embedder.model_name()
-    );
-
     Ok(())
 }
 
@@ -531,24 +409,18 @@ fn cmd_timeline(config: &KbConfig, entity: &str, limit: usize, json: bool) -> Re
     Ok(())
 }
 
-/// Rebuild the evidence graph (`graph.db`) from Parquet without touching the
-/// vector/text indexes or re-embedding. The graph is a derived index, so this is
-/// always safe to run.
-fn cmd_graph_rebuild(config: &KbConfig, vault: &Vault) -> Result<()> {
-    let parquet = ParquetStore::new(config);
-    let records = parquet.read_current()?;
-    info!(count = records.len(), "records read from parquet");
-    if records.is_empty() {
+/// Rebuild only the evidence graph from Parquet. Nothing is re-embedded.
+async fn cmd_graph_rebuild() -> Result<()> {
+    let embedder = Arc::new(Embedder::init().await?);
+    let report = kb_sync::rebuild(RebuildScope::GraphOnly, embedder).await?;
+    if report.records == 0 {
         println!("No records in Parquet to build a graph from.");
-        return Ok(());
+    } else {
+        println!(
+            "✓ Rebuilt evidence graph: {} entities, {} relations",
+            report.entities, report.relations
+        );
     }
-    rebuild_graph(config, vault, &records)?;
-    let graph = GraphStore::open(config)?;
-    println!(
-        "✓ Rebuilt evidence graph: {} entities, {} relations",
-        graph.entity_count()?,
-        graph.relation_count()?
-    );
     Ok(())
 }
 
