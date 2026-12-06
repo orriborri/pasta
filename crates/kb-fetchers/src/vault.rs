@@ -82,7 +82,7 @@ impl VaultFetcher {
     fn file_to_record(&self, path: &Path, tag: &str) -> Option<Record> {
         let content = fs::read_to_string(path).ok()?;
         if content.trim().is_empty()
-            || pasta_common::vault::has_frontmatter_value(&content, "llm_wiki", "1")
+            || pasta_common::note::has_value(&content, "llm_wiki", "1")
         {
             return None;
         }

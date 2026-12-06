@@ -2,6 +2,8 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
+use crate::note;
+
 pub fn vault_path() -> &'static str {
     &crate::config::get().general.vault_path
 }
@@ -237,53 +239,6 @@ pub struct Person {
     pub identifiers: Vec<(String, String)>,
 }
 
-// --- Frontmatter helpers ---
-//
-// The vault convention is single-line YAML frontmatter (`key: value`), which is
-// what these helpers read and write. Multi-line/block values are not handled.
-
-/// Read a single-line frontmatter value, without surrounding quotes.
-#[must_use]
-pub fn frontmatter_value(content: &str, key: &str) -> Option<String> {
-    let fm = content.strip_prefix("---")?.split_once("---")?.0;
-    let prefix = format!("{key}:");
-    fm.lines()
-        .find(|l| l.starts_with(&prefix))
-        .map(|l| l[prefix.len()..].trim().trim_matches('"').to_string())
-}
-
-/// True when the frontmatter key holds exactly `value`.
-#[must_use]
-pub fn has_frontmatter_value(content: &str, key: &str, value: &str) -> bool {
-    frontmatter_value(content, key).is_some_and(|v| v == value)
-}
-
-/// Upsert a frontmatter key, preserving the rest of the file byte-for-byte.
-/// Returns `content` unchanged when there is no frontmatter block to write into.
-#[must_use]
-pub fn set_frontmatter(content: &str, key: &str, value: &str) -> String {
-    let mut lines: Vec<String> = content.lines().map(String::from).collect();
-    if lines.first().map(|l| l.trim_end()) != Some("---") {
-        return content.to_string();
-    }
-    let Some(end) = lines.iter().skip(1).position(|l| l.trim_end() == "---").map(|i| i + 1) else {
-        return content.to_string();
-    };
-
-    let prefix = format!("{key}:");
-    if let Some(existing) = lines[1..end].iter_mut().find(|l| l.starts_with(&prefix)) {
-        *existing = format!("{key}: {value}");
-    } else {
-        lines.insert(end, format!("{key}: {value}"));
-    }
-
-    let mut out = lines.join("\n");
-    if content.ends_with('\n') {
-        out.push('\n');
-    }
-    out
-}
-
 /// Kanban column tags, in board order. Shared by the Obsidian Kanban board and
 /// the Trello list mapping.
 pub const COLUMN_TAGS: [&str; 4] = ["today", "this-week", "later", "backlog"];
@@ -300,19 +255,19 @@ fn parse_tag_list(raw: &str) -> Vec<String> {
 /// The column tag currently assigned to a task, if any.
 #[must_use]
 pub fn column_tag(content: &str) -> Option<String> {
-    let tags = parse_tag_list(&frontmatter_value(content, "tags").unwrap_or_default());
+    let tags = parse_tag_list(&note::value(content, "tags").unwrap_or_default());
     COLUMN_TAGS.iter().find(|c| tags.iter().any(|t| t == *c)).map(|c| (*c).to_string())
 }
 
 /// Replace the task's column tag, leaving any non-column tags in place.
 #[must_use]
 pub fn set_column_tag(content: &str, tag: &str) -> String {
-    let mut tags: Vec<String> = parse_tag_list(&frontmatter_value(content, "tags").unwrap_or_default())
+    let mut tags: Vec<String> = parse_tag_list(&note::value(content, "tags").unwrap_or_default())
         .into_iter()
         .filter(|t| !COLUMN_TAGS.contains(&t.as_str()))
         .collect();
     tags.insert(0, tag.to_string());
-    set_frontmatter(content, "tags", &format!("[{}]", tags.join(", ")))
+    note::set(content, "tags", &format!("[{}]", tags.join(", ")))
 }
 
 pub fn load_tasks() -> Vec<Task> {
@@ -331,25 +286,18 @@ fn load_tasks_from(dir: &Path) -> Vec<Task> {
 
 fn parse_task(path: &Path) -> Option<Task> {
     let content = fs::read_to_string(path).ok()?;
-    let fm = content.strip_prefix("---")?.split_once("---")?.0;
+    note::frontmatter(&content)?;
 
-    let get = |key: &str| -> String {
-        fm.lines()
-            .find(|l| l.starts_with(key))
-            .map(|l| l[key.len()..].trim().trim_matches('"').to_string())
-            .unwrap_or_default()
-    };
+    let get = |key: &str| note::value(&content, key).unwrap_or_default();
 
-    let status = get("status:");
+    let status = get("status");
     if status == STATUS_DONE || status == STATUS_REJECTED {
         return None;
     }
 
-    let blocked_by: Vec<String> = fm.lines()
-        .find(|l| l.starts_with("blocked_by:") || l.starts_with("dependsOn:"))
-        .map(|l| {
-            let colon_pos = l.find(':').unwrap_or(0);
-            let val = l[colon_pos + 1..].trim();
+    let blocked_by: Vec<String> = note::value(&content, "blocked_by")
+        .or_else(|| note::value(&content, "dependsOn"))
+        .map(|val| {
             val.trim_matches(&['[', ']'] as &[char])
                 .split(',')
                 .map(|s| s.trim().trim_matches('"').to_string())
@@ -359,19 +307,19 @@ fn parse_task(path: &Path) -> Option<Task> {
         .unwrap_or_default();
 
     Some(Task {
-        title: get("title:"),
+        title: get("title"),
         status,
-        priority: get("priority:"),
-        project: get("project:").replace("[[", "").replace("]]", ""),
+        priority: get("priority"),
+        project: get("project").replace("[[", "").replace("]]", ""),
         due: {
-            let d = get("due:");
+            let d = get("due");
             if d.is_empty() { None } else { Some(d) }
         },
         path: path.to_path_buf(),
-        id: get("id:"),
+        id: get("id"),
         blocked_by,
         source_url: {
-            let u = get("source_url:");
+            let u = get("source_url");
             if u.is_empty() { None } else { Some(u) }
         },
     })
@@ -400,39 +348,19 @@ pub fn load_waiting() -> Vec<WaitingItem> {
         .collect()
 }
 
+/// Set the task's `priority:` frontmatter, leaving the body untouched.
 pub fn update_task_priority(task: &Task, new_priority: &str) {
-    let Ok(content) = fs::read_to_string(&task.path) else { return };
-    let updated = if content.contains("\npriority:") {
-        content.lines().map(|l| {
-            if l.starts_with("priority:") {
-                format!("priority: {}", new_priority)
-            } else {
-                l.to_string()
-            }
-        }).collect::<Vec<_>>().join("\n")
-    } else {
-        content.lines().map(|l| {
-            if l.starts_with("status:") {
-                format!("{}\npriority: {}", l, new_priority)
-            } else {
-                l.to_string()
-            }
-        }).collect::<Vec<_>>().join("\n")
-    };
-    fs::write(&task.path, updated).ok();
+    rewrite_frontmatter(task, "priority", new_priority);
 }
 
-/// Rewrite the `status:` frontmatter line of a task file in place.
+/// Set a task's `status:` frontmatter, leaving the body untouched.
 fn rewrite_status(task: &Task, new_status: &str) {
+    rewrite_frontmatter(task, "status", new_status);
+}
+
+fn rewrite_frontmatter(task: &Task, key: &str, value: &str) {
     let Ok(content) = fs::read_to_string(&task.path) else { return };
-    let updated = content.lines().map(|l| {
-        if l.starts_with("status:") {
-            format!("status: {}", new_status)
-        } else {
-            l.to_string()
-        }
-    }).collect::<Vec<_>>().join("\n");
-    fs::write(&task.path, updated).ok();
+    fs::write(&task.path, note::set(&content, key, value)).ok();
 }
 
 pub fn close_task(task: &Task) {
@@ -741,53 +669,6 @@ mod tests {
         // (Verified via grep search, not a runtime test)
     }
 
-    // --- Task 7: characterization tests pinning frontmatter-helper behavior ---
-
-    const FM_DOC: &str = "---\ntitle: Note\nstatus: open\n---\nBody line one\nBody line two\n";
-
-    #[test]
-    fn set_frontmatter_upserts_an_existing_key() {
-        let out = set_frontmatter(FM_DOC, "status", "draft");
-        assert!(out.contains("status: draft"));
-        assert!(!out.contains("status: open"));
-        assert_eq!(out.matches("status:").count(), 1, "must upsert, not duplicate");
-        assert!(out.contains("Body line one\nBody line two"), "body preserved");
-    }
-
-    #[test]
-    fn set_frontmatter_inserts_a_new_key_inside_the_fence() {
-        let out = set_frontmatter(FM_DOC, "priority", "today");
-        let closing_fence = out.match_indices("---").nth(1).expect("closing fence").0;
-        let new_key = out.find("priority: today").expect("new key present");
-        assert!(new_key < closing_fence, "new key must land inside the frontmatter fence");
-        assert!(out.contains("Body line one"), "body preserved");
-    }
-
-    #[test]
-    fn set_frontmatter_without_frontmatter_returns_input_unchanged() {
-        let plain = "no frontmatter here\njust body\n";
-        assert_eq!(set_frontmatter(plain, "status", "draft"), plain);
-    }
-
-    #[test]
-    fn remove_frontmatter_drops_the_key_and_keeps_the_rest() {
-        let out = remove_frontmatter(FM_DOC, "status");
-        assert!(!out.contains("status:"), "removed key gone");
-        assert!(out.contains("title: Note"), "other keys survive");
-        assert!(out.contains("Body line one"), "body preserved");
-    }
-
-    #[test]
-    fn remove_frontmatter_absent_key_is_a_no_op() {
-        assert_eq!(remove_frontmatter(FM_DOC, "nonexistent"), FM_DOC);
-    }
-
-    #[test]
-    fn remove_frontmatter_without_frontmatter_returns_input_unchanged() {
-        let plain = "plain body\nno fence\n";
-        assert_eq!(remove_frontmatter(plain, "status"), plain);
-    }
-
     #[test]
     fn column_tag_returns_the_column_when_present_and_none_otherwise() {
         let with_col = "---\ntags: [today, project]\n---\nbody\n";
@@ -801,7 +682,7 @@ mod tests {
     fn set_column_tag_swaps_the_column_and_keeps_other_tags() {
         let doc = "---\ntags: [later, project]\n---\nbody\n";
         let out = set_column_tag(doc, "today");
-        let tags = parse_tag_list(&frontmatter_value(&out, "tags").expect("tags present"));
+        let tags = parse_tag_list(&note::value(&out, "tags").expect("tags present"));
         assert_eq!(column_tag(&out), Some("today".to_string()), "new column active");
         assert!(!tags.contains(&"later".to_string()), "previous column tag replaced");
         assert!(tags.contains(&"project".to_string()), "non-column tag survives");
@@ -824,33 +705,60 @@ mod tests {
         fs::write(&rejected_path, "---\ntitle: Rejected one\nstatus: rejected\n---\nbody\n").unwrap();
         assert!(parse_task(&rejected_path).is_none(), "rejected task must be filtered out");
     }
-}
 
-// --- Frontmatter helpers (continued) ---
+    /// A task whose body holds `status:` and `priority:` lines, which must never be touched.
+    const BODY_LOOKALIKE_TASK: &str = "---\ntitle: Lookalike\nstatus: open\npriority: today\n---\nnotes\nstatus: maybe later\npriority: whenever\n";
 
-/// Remove a frontmatter key if present.
-#[must_use]
-pub fn remove_frontmatter(content: &str, key: &str) -> String {
-    let Some(end) = frontmatter_end(content) else { return content.to_string() };
-    let prefix = format!("{}:", key);
-    let mut lines: Vec<String> = content.lines().map(String::from).collect();
-    if let Some(pos) = lines[1..end].iter().position(|l| l.starts_with(&prefix)) {
-        lines.remove(pos + 1);
+    fn write_task(dir: &Path, name: &str, content: &str) -> Task {
+        let path = dir.join(name);
+        fs::write(&path, content).unwrap();
+        parse_task(&path).expect("task should parse")
     }
-    let mut out = lines.join("\n");
-    if content.ends_with('\n') {
-        out.push('\n');
-    }
-    out
-}
 
-/// Index of the closing `---` line of the frontmatter block, if the file has one.
-fn frontmatter_end(content: &str) -> Option<usize> {
-    let mut lines = content.lines();
-    if lines.next()?.trim_end() != "---" {
-        return None;
+    #[test]
+    fn close_task_changes_only_frontmatter_status_and_keeps_body_lines() {
+        let scratch = ScratchDir::new("body_status");
+        let task = write_task(scratch.path(), "lookalike.md", BODY_LOOKALIKE_TASK);
+
+        close_task(&task);
+
+        let out = fs::read_to_string(&task.path).unwrap();
+        assert_eq!(out, "---\ntitle: Lookalike\nstatus: done\npriority: today\n---\nnotes\nstatus: maybe later\npriority: whenever\n");
     }
-    lines.position(|l| l.trim_end() == "---").map(|i| i + 1)
+
+    #[test]
+    fn update_task_priority_changes_only_frontmatter_and_keeps_body_lines() {
+        let scratch = ScratchDir::new("body_priority");
+        let task = write_task(scratch.path(), "lookalike.md", BODY_LOOKALIKE_TASK);
+
+        update_task_priority(&task, "backlog");
+
+        let out = fs::read_to_string(&task.path).unwrap();
+        assert_eq!(out, "---\ntitle: Lookalike\nstatus: open\npriority: backlog\n---\nnotes\nstatus: maybe later\npriority: whenever\n");
+    }
+
+    #[test]
+    fn task_writes_keep_the_trailing_newline() {
+        let scratch = ScratchDir::new("trailing_nl");
+        let task = write_task(scratch.path(), "nl.md", "---\nstatus: open\n---\nbody\n");
+
+        close_task(&task);
+        assert!(fs::read_to_string(&task.path).unwrap().ends_with("body\n"));
+
+        update_task_priority(&task, "today");
+        assert!(fs::read_to_string(&task.path).unwrap().ends_with("body\n"));
+    }
+
+    #[test]
+    fn update_task_priority_inserts_a_missing_priority_inside_the_frontmatter() {
+        let scratch = ScratchDir::new("insert_priority");
+        let task = write_task(scratch.path(), "nopri.md", "---\ntitle: No priority\nstatus: open\n---\nstatus: maybe\n");
+
+        update_task_priority(&task, "today");
+
+        let out = fs::read_to_string(&task.path).unwrap();
+        assert_eq!(out, "---\ntitle: No priority\nstatus: open\npriority: today\n---\nstatus: maybe\n");
+    }
 }
 
 /// Recursively collect `.md` files under `dir`, skipping Kanban board files and
@@ -910,19 +818,14 @@ pub fn load_people() -> Vec<Person> {
             let path = entry.path();
             if path.extension().is_some_and(|e| e == "md") {
                 if let Ok(content) = fs::read_to_string(&path) {
-                    if let Some(fm) = content.strip_prefix("---").and_then(|r| r.split_once("---").map(|(f, _)| f)) {
-                        let title = fm.lines().find(|l| l.starts_with("title:"))
-                            .map(|l| l["title:".len()..].trim().trim_matches('"').to_string())
-                            .unwrap_or_default();
-                        if let Some(line) = fm.lines().find(|l| l.starts_with("waiting_for:")) {
-                            let name = line["waiting_for:".len()..].trim()
-                                .trim_matches('"').replace("[[People/", "").replace("]]", "").to_string();
-                            if !name.is_empty() {
-                                let entry = people.entry(name.clone()).or_insert_with(|| Person {
-                                    name: name.clone(), has_file: false, waiting_on: vec![], tasks: vec![], identifiers: vec![],
-                                });
-                                entry.tasks.push(title);
-                            }
+                    let title = note::value(&content, "title").unwrap_or_default();
+                    if let Some(name) = note::value(&content, "waiting_for") {
+                        let name = name.replace("[[People/", "").replace("]]", "");
+                        if !name.is_empty() {
+                            let entry = people.entry(name.clone()).or_insert_with(|| Person {
+                                name: name.clone(), has_file: false, waiting_on: vec![], tasks: vec![], identifiers: vec![],
+                            });
+                            entry.tasks.push(title);
                         }
                     }
                 }
@@ -942,14 +845,9 @@ pub fn load_people() -> Vec<Person> {
                 });
                 person.has_file = true;
                 if let Ok(content) = fs::read_to_string(&path) {
-                    if let Some(fm) = content.strip_prefix("---").and_then(|r| r.split_once("---").map(|(f, _)| f)) {
-                        for key in &["gitlab:", "slack:", "linear:", "email:", "slack_id:"] {
-                            if let Some(line) = fm.lines().find(|l| l.starts_with(key)) {
-                                let val = line[key.len()..].trim().trim_matches('"').to_string();
-                                if !val.is_empty() {
-                                    person.identifiers.push((key.trim_end_matches(':').to_string(), val));
-                                }
-                            }
+                    for key in ["gitlab", "slack", "linear", "email", "slack_id"] {
+                        if let Some(val) = note::value(&content, key).filter(|v| !v.is_empty()) {
+                            person.identifiers.push((key.to_string(), val));
                         }
                     }
                 }
@@ -963,26 +861,9 @@ pub fn load_people() -> Vec<Person> {
 }
 
 fn parse_feed_frontmatter(content: &str) -> (String, String, String) {
-    let mut source = String::new();
-    let mut fetched = String::new();
-    let body;
-
-    if let Some(rest) = content.strip_prefix("---\n") {
-        if let Some((fm, after)) = rest.split_once("\n---\n") {
-            for line in fm.lines() {
-                if let Some(v) = line.strip_prefix("source:") {
-                    source = v.trim().to_string();
-                } else if let Some(v) = line.strip_prefix("fetched:") {
-                    fetched = v.trim().to_string();
-                }
-            }
-            body = after.to_string();
-        } else {
-            body = content.to_string();
-        }
-    } else {
-        body = content.to_string();
-    }
+    let source = note::value(content, "source").unwrap_or_default();
+    let fetched = note::value(content, "fetched").unwrap_or_default();
+    let body = note::body(content).unwrap_or(content).to_string();
     (source, fetched, body)
 }
 

@@ -2,6 +2,7 @@ use chrono::{Local, NaiveDate};
 use std::fs;
 use std::path::Path;
 
+use pasta_common::note;
 use pasta_common::vault::{vault_path, VaultLayout};
 
 pub fn run() {
@@ -25,12 +26,12 @@ fn backfill_issue_tags() {
 
     for path in walk_md_files(&tasks_dir) {
         let Ok(content) = fs::read_to_string(&path) else { continue; };
-        if !has_frontmatter_value(&content, "source", "linear") { continue; }
-        if frontmatter_value(&content, "issue").is_some_and(|v| !v.is_empty()) { continue; }
-        let Some(url) = frontmatter_value(&content, "source_url") else { continue; };
+        if !note::has_value(&content, "source", "linear") { continue; }
+        if note::value(&content, "issue").is_some_and(|v| !v.is_empty()) { continue; }
+        let Some(url) = note::value(&content, "source_url") else { continue; };
         let Some(issue_id) = extract_work_item_key(&url).and_then(|k| k.strip_prefix("lin:").map(str::to_string)) else { continue; };
 
-        let updated = pasta_common::vault::set_frontmatter(&content, "issue", &issue_id);
+        let updated = note::set(&content, "issue", &issue_id);
         fs::write(&path, updated).ok();
         tagged += 1;
     }
@@ -62,7 +63,7 @@ fn deduplicate_tasks() {
         // Extract work item keys from source_url and title
         let mut keys: Vec<String> = Vec::new();
 
-        if let Some(url) = frontmatter_value(&content, "source_url") {
+        if let Some(url) = note::value(&content, "source_url") {
             if !url.is_empty() {
                 // Normalize: extract MR or issue identifier from URL
                 if let Some(key) = extract_work_item_key(&url) {
@@ -150,9 +151,9 @@ fn close_merged_mr_tasks() {
         let Ok(content) = fs::read_to_string(&path) else { continue; };
 
         // Only check open gitlab tasks with a source_url
-        if !has_frontmatter_value(&content, "source", "gitlab") { continue; }
-        if !has_frontmatter_value(&content, "status", "todo") { continue; }
-        let Some(url) = frontmatter_value(&content, "source_url") else { continue; };
+        if !note::has_value(&content, "source", "gitlab") { continue; }
+        if !note::has_value(&content, "status", "todo") { continue; }
+        let Some(url) = note::value(&content, "source_url") else { continue; };
         if !url.contains("merge_requests") { continue; }
 
         // Extract project and MR IID from URL
@@ -171,12 +172,10 @@ fn close_merged_mr_tasks() {
 
         if state == "merged" || state == "closed" {
             let today = Local::now().format("%Y-%m-%d").to_string();
-            let updated = content.replacen("status: todo", "status: done", 1);
-            let updated = if updated.contains("\ncompleted:") {
-                updated
-            } else {
-                updated.replacen("status: done", &format!("status: done\ncompleted: {today}"), 1)
-            };
+            let mut updated = note::set(&content, "status", "done");
+            if note::value(&updated, "completed").is_none() {
+                updated = note::set(&updated, "completed", &today);
+            }
             fs::write(&path, updated).ok();
             let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
             crate::util::log("vault-manager", &format!("closed merged MR task: {name}"));
@@ -204,23 +203,23 @@ fn flag_stale_tasks() {
     for path in walk_md_files(&tasks_dir) {
         if let Ok(content) = fs::read_to_string(&path) {
             // Remove stale flag if task now has a due date or is no longer todo
-            if content.contains("\nstale: true") {
-                let has_due = frontmatter_value(&content, "due").is_some_and(|v| !v.is_empty());
-                let not_todo = !has_frontmatter_value(&content, "status", "todo");
+            if note::has_value(&content, "stale", "true") {
+                let has_due = note::value(&content, "due").is_some_and(|v| !v.is_empty());
+                let not_todo = !note::has_value(&content, "status", "todo");
                 if has_due || not_todo {
-                    let updated = content.replace("\nstale: true", "");
+                    let updated = note::remove(&content, "stale");
                     fs::write(&path, updated).ok();
                     continue;
                 }
             }
 
-            if !has_frontmatter_value(&content, "status", "todo") { continue; }
-            if frontmatter_value(&content, "due").is_some_and(|v| !v.is_empty()) { continue; }
-            let is_stale = frontmatter_value(&content, "created")
+            if !note::has_value(&content, "status", "todo") { continue; }
+            if note::value(&content, "due").is_some_and(|v| !v.is_empty()) { continue; }
+            let is_stale = note::value(&content, "created")
                 .and_then(|d| NaiveDate::parse_from_str(&d, "%Y-%m-%d").ok())
                 .is_some_and(|date| date < cutoff);
-            if is_stale && !content.contains("\nstale: true") {
-                let updated = content.replacen("status: todo", "status: todo\nstale: true", 1);
+            if is_stale && !note::has_value(&content, "stale", "true") {
+                let updated = note::set(&content, "stale", "true");
                 fs::write(&path, updated).ok();
             }
         }
@@ -241,7 +240,7 @@ fn check_project_integrity() {
             let path = entry.path();
             if path.extension().is_some_and(|e| e == "md") {
                 if let Ok(content) = fs::read_to_string(&path) {
-                    if let Some(proj) = frontmatter_value(&content, "project") {
+                    if let Some(proj) = note::value(&content, "project") {
                         let proj = proj.replace("[[", "").replace("]]", "");
                         if !proj.is_empty() { task_projects.push(proj); }
                     }
@@ -271,17 +270,9 @@ fn check_project_integrity() {
     }
 }
 
-fn has_frontmatter_value(content: &str, key: &str, value: &str) -> bool {
-    pasta_common::vault::has_frontmatter_value(content, key, value)
-}
-
 /// Recursively walk a directory and return all `.md` file paths (skipping Kanban board files).
 fn walk_md_files(dir: &Path) -> Vec<std::path::PathBuf> {
     pasta_common::vault::walk_md_files(dir)
-}
-
-fn frontmatter_value(content: &str, key: &str) -> Option<String> {
-    pasta_common::vault::frontmatter_value(content, key)
 }
 
 fn cleanup_old_logs() {
@@ -306,7 +297,6 @@ fn update_triage_patterns() {
     let vault = Path::new(vault_path());
     let layout = VaultLayout::new(vault);
     let tasks_dir = layout.tasks();
-    let column_tags = pasta_common::vault::COLUMN_TAGS;
     let mut patterns = load_triage_patterns();
     let today = Local::now().format("%Y-%m-%d").to_string();
 
@@ -329,17 +319,14 @@ fn update_triage_patterns() {
         if path.extension().is_none_or(|e| e != "md") { continue; }
         let Ok(content) = fs::read_to_string(&path) else { continue; };
 
-        let source = frontmatter_value(&content, "source").unwrap_or_default();
+        let source = note::value(&content, "source").unwrap_or_default();
         if source.is_empty() { continue; }
 
         // Find which column tag this task has
-        let fm = content.strip_prefix("---").and_then(|r| r.split_once("---").map(|(f, _)| f)).unwrap_or("");
-        let tags_line = fm.lines().find(|l| l.starts_with("tags:")).unwrap_or("");
-        let column = column_tags.iter().find(|&&col| tags_line.contains(col));
-        let Some(column) = column else { continue; };
+        let Some(column) = pasta_common::vault::column_tag(&content) else { continue; };
 
         // Extract keywords from title
-        let title = frontmatter_value(&content, "title").unwrap_or_default();
+        let title = note::value(&content, "title").unwrap_or_default();
         let keywords: Vec<String> = title.to_lowercase()
             .split(|c: char| !c.is_alphanumeric())
             .filter(|w| w.len() > 3)
@@ -355,7 +342,7 @@ fn update_triage_patterns() {
 
         match matched {
             Some(p) => {
-                if p.column == *column {
+                if p.column == column {
                     p.hits += 1;
                 } else {
                     p.misses += 1;
@@ -400,9 +387,7 @@ fn find_initiatives() -> Vec<(String, String)> {
         if subfolder.is_dir() {
             let content = fs::read_to_string(&path).unwrap_or_default();
             // Strip frontmatter for description
-            let desc = content.strip_prefix("---")
-                .and_then(|r| r.split_once("---").map(|(_, after)| after.trim()))
-                .unwrap_or(&content);
+            let desc = note::body(&content).map_or(content.as_str(), str::trim);
             initiatives.push((stem, desc.to_string()));
         }
     }
@@ -430,9 +415,9 @@ fn route_new_tasks_sync() {
 
         let content = fs::read_to_string(&path).unwrap_or_default();
         // Pending tasks stay in Tasks/ until approved so they remain in the queue.
-        if has_frontmatter_value(&content, "status", pasta_common::vault::STATUS_PENDING) { continue; }
-        let title = frontmatter_value(&content, "title").unwrap_or_else(|| stem.clone());
-        let project = frontmatter_value(&content, "project").unwrap_or_default()
+        if note::has_value(&content, "status", pasta_common::vault::STATUS_PENDING) { continue; }
+        let title = note::value(&content, "title").unwrap_or_else(|| stem.clone());
+        let project = note::value(&content, "project").unwrap_or_default()
             .replace("[[", "").replace("]]", "").replace("1. Projects/", "");
 
         // Match by project field first (deterministic), then by keyword similarity
@@ -499,8 +484,8 @@ pub async fn route_new_tasks_semantic() {
         if initiatives.iter().any(|(name, _)| name == &stem) { continue; }
 
         let content = fs::read_to_string(&path).unwrap_or_default();
-        if has_frontmatter_value(&content, "status", pasta_common::vault::STATUS_PENDING) { continue; }
-        let title = frontmatter_value(&content, "title").unwrap_or_else(|| stem.clone());
+        if note::has_value(&content, "status", pasta_common::vault::STATUS_PENDING) { continue; }
+        let title = note::value(&content, "title").unwrap_or_else(|| stem.clone());
 
         // Search kb-engine for closest initiative
         let results = match crate::kb_search::search(&title, Some("vault"), None, None, 3).await {

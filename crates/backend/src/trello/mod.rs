@@ -20,6 +20,7 @@ mod client;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use pasta_common::note;
 use pasta_common::vault::{self, STATUS_DONE, STATUS_OPEN, STATUS_PENDING, STATUS_REJECTED, VaultLayout};
 
 use crate::util::log;
@@ -49,12 +50,12 @@ struct TaskFile {
 
 impl TaskFile {
     fn title(&self) -> String {
-        vault::frontmatter_value(&self.content, "title").unwrap_or_default()
+        note::value(&self.content, "title").unwrap_or_default()
     }
 
     /// Apply an edit to both memory and disk, so later phases see current state.
     fn set(&mut self, key: &str, value: &str) {
-        self.content = vault::set_frontmatter(&self.content, key, value);
+        self.content = note::set(&self.content, key, value);
         std::fs::write(&self.path, &self.content).ok();
     }
 
@@ -64,7 +65,7 @@ impl TaskFile {
     }
 
     fn clear(&mut self, key: &str) {
-        self.content = vault::remove_frontmatter(&self.content, key);
+        self.content = note::remove(&self.content, key);
         std::fs::write(&self.path, &self.content).ok();
     }
 }
@@ -249,7 +250,7 @@ fn linked_card_ids() -> std::collections::HashSet<String> {
         .flat_map(|dir| vault::walk_md_files(dir))
         .filter_map(|path| {
             let content = std::fs::read_to_string(path).ok()?;
-            vault::frontmatter_value(&content, "trello_card").filter(|s| !s.is_empty())
+            note::value(&content, "trello_card").filter(|s| !s.is_empty())
         })
         .collect()
 }
@@ -342,21 +343,21 @@ fn meaning(list_name: &str) -> Option<(&'static str, Option<&'static str>)> {
 /// user opted in (task bodies hold verbatim Slack/Gmail/GitLab content).
 fn description(content: &str) -> String {
     let mut parts: Vec<String> = Vec::new();
-    if let Some(source) = vault::frontmatter_value(content, "source") {
-        let signal = vault::frontmatter_value(content, "signal").unwrap_or_default();
+    if let Some(source) = note::value(content, "source") {
+        let signal = note::value(content, "signal").unwrap_or_default();
         parts.push(if signal.is_empty() {
             format!("source: {source}")
         } else {
             format!("source: {source} ({signal})")
         });
     }
-    if let Some(url) = vault::frontmatter_value(content, "source_url") {
+    if let Some(url) = note::value(content, "source_url") {
         if !url.is_empty() {
             parts.push(url);
         }
     }
     if pasta_common::config::get().trello.sync_description {
-        if let Some(body) = content.strip_prefix("---").and_then(|r| r.split_once("---").map(|(_, b)| b.trim())) {
+        if let Some(body) = note::body(content).map(str::trim) {
             if !body.is_empty() {
                 parts.push(body.chars().take(4000).collect());
             }
@@ -375,13 +376,13 @@ fn load_task_files() -> Vec<TaskFile> {
         .into_iter()
         .filter_map(|path| {
             let content = std::fs::read_to_string(&path).ok()?;
-            let status = vault::frontmatter_value(&content, "status")?;
+            let status = note::value(&content, "status")?;
             if status.is_empty() {
                 return None;
             }
             Some(TaskFile {
-                card_id: vault::frontmatter_value(&content, "trello_card").filter(|s| !s.is_empty()),
-                list_id: vault::frontmatter_value(&content, "trello_list").filter(|s| !s.is_empty()),
+                card_id: note::value(&content, "trello_card").filter(|s| !s.is_empty()),
+                list_id: note::value(&content, "trello_list").filter(|s| !s.is_empty()),
                 path,
                 content,
                 status,

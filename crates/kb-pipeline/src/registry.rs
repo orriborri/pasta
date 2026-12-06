@@ -2,6 +2,8 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use pasta_common::note;
+
 /// In-memory registry loaded from People/ and Projects/ vault directories.
 /// Provides lookup for identity resolution and project mapping.
 pub struct EntityRegistry {
@@ -72,17 +74,11 @@ fn load_people(dir: &Path) -> HashMap<String, String> {
             let name = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
             let Ok(content) = fs::read_to_string(&path) else { continue };
 
-            if let Some(fm) = extract_frontmatter(&content) {
-                for line in fm.lines() {
-                    if let Some((key, val)) = line.split_once(':') {
-                        let val = val.trim().trim_matches('"').trim_matches('\'');
-                        if val.is_empty() { continue; }
-                        match key.trim() {
-                            "slack_id" | "slack" | "email" | "gitlab" | "linear" => {
-                                map.insert(val.to_lowercase(), name.clone());
-                            }
-                            _ => {}
-                        }
+            for key in ["slack_id", "slack", "email", "gitlab", "linear"] {
+                if let Some(val) = note::value(&content, key) {
+                    let val = val.trim_matches('\'');
+                    if !val.is_empty() {
+                        map.insert(val.to_lowercase(), name.clone());
                     }
                 }
             }
@@ -111,23 +107,17 @@ fn load_projects(dir: &Path) -> HashMap<String, ProjectEntry> {
                 slack_channels: vec![],
             };
 
-            if let Some(fm) = extract_frontmatter(&content) {
-                for line in fm.lines() {
-                    if let Some((key, val)) = line.split_once(':') {
-                        let val = val.trim().trim_matches('"').trim_matches('\'');
-                        if val.is_empty() { continue; }
-                        match key.trim() {
-                            "linear_prefix" => { proj.linear_prefix = Some(val.to_string()); }
-                            "gitlab_repos" => {
-                                proj.gitlab_repos = parse_list(val);
-                            }
-                            "slack_channels" => {
-                                proj.slack_channels = parse_list(val);
-                            }
-                            _ => {}
-                        }
-                    }
-                }
+            let field = |key: &str| {
+                note::value(&content, key)
+                    .map(|v| v.trim_matches('\'').to_string())
+                    .filter(|v| !v.is_empty())
+            };
+            proj.linear_prefix = field("linear_prefix");
+            if let Some(v) = field("gitlab_repos") {
+                proj.gitlab_repos = parse_list(&v);
+            }
+            if let Some(v) = field("slack_channels") {
+                proj.slack_channels = parse_list(&v);
             }
 
             map.insert(name.to_lowercase(), proj);
@@ -144,10 +134,3 @@ fn parse_list(val: &str) -> Vec<String> {
         .collect()
 }
 
-fn extract_frontmatter(content: &str) -> Option<&str> {
-    let content = content.trim_start();
-    if !content.starts_with("---") { return None; }
-    let rest = &content[3..];
-    let end = rest.find("---")?;
-    Some(&rest[..end])
-}
