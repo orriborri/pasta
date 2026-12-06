@@ -80,7 +80,10 @@ pub fn set(content: &str, key: &str, value: &str) -> String {
         }
     }
     if !replaced {
-        let eol = if content.starts_with("---\r\n") { "\r\n" } else { "\n" };
+        let eol = match line_ending(&content[..start]) {
+            "" => "\n",
+            opening => opening,
+        };
         out.push_str(&format!("{key}: {value}{eol}"));
     }
     out.push_str(&content[end..]);
@@ -205,5 +208,53 @@ mod tests {
     fn remove_without_frontmatter_returns_input_unchanged() {
         let plain = "plain body\nno fence\n";
         assert_eq!(remove(plain, "status"), plain);
+    }
+
+    #[test]
+    fn value_matches_key_not_a_longer_key_with_the_same_prefix() {
+        let doc = "---\nstatus_note: see body\nstatus: open\n---\n";
+        assert_eq!(value(doc, "status"), Some("open".to_string()));
+        let out = set(doc, "status", "done");
+        assert_eq!(out, "---\nstatus_note: see body\nstatus: done\n---\n");
+        assert_eq!(remove(doc, "status"), "---\nstatus_note: see body\n---\n");
+    }
+
+    #[test]
+    fn value_keeps_colons_inside_the_value() {
+        let doc = "---\nsource_url: https://x.test/a:b\nfetched: 2026-12-06T10:30\n---\n";
+        assert_eq!(value(doc, "source_url"), Some("https://x.test/a:b".to_string()));
+        assert_eq!(value(doc, "fetched"), Some("2026-12-06T10:30".to_string()));
+    }
+
+    #[test]
+    fn a_fence_line_in_the_body_does_not_extend_the_frontmatter() {
+        let doc = "---\ntitle: a --- b\n---\nintro\n---\nstatus: body\n";
+        assert_eq!(value(doc, "title"), Some("a --- b".to_string()));
+        assert_eq!(value(doc, "status"), None);
+        assert_eq!(body(doc), Some("intro\n---\nstatus: body\n"));
+        assert_eq!(set(doc, "status", "done"), "---\ntitle: a --- b\nstatus: done\n---\nintro\n---\nstatus: body\n");
+    }
+
+    #[test]
+    fn an_empty_frontmatter_block_reads_nothing_and_accepts_inserts() {
+        let doc = "---\n---\nbody\n";
+        assert_eq!(frontmatter(doc), Some(""));
+        assert_eq!(value(doc, "status"), None);
+        assert_eq!(set(doc, "status", "open"), "---\nstatus: open\n---\nbody\n");
+    }
+
+    #[test]
+    fn no_frontmatter_reads_nothing() {
+        let plain = "status: open\nbody\n";
+        assert_eq!(frontmatter(plain), None);
+        assert_eq!(value(plain, "status"), None);
+    }
+
+    #[test]
+    fn crlf_reads_and_inserts_keep_crlf() {
+        let doc = "---\r\ntitle: Note\r\n---\r\nbody\r\n";
+        assert_eq!(value(doc, "title"), Some("Note".to_string()));
+        assert_eq!(set(doc, "status", "open"), "---\r\ntitle: Note\r\nstatus: open\r\n---\r\nbody\r\n");
+        assert_eq!(remove(doc, "title"), "---\r\n---\r\nbody\r\n");
     }
 }
