@@ -111,7 +111,7 @@ pub struct TimelineEntry {
     pub relation: Option<RelationView>,
 }
 
-/// A typed search hit.
+/// A typed search hit, the one result format shared by every search surface.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct SearchHit {
     pub record_id: String,
@@ -121,6 +121,184 @@ pub struct SearchHit {
     pub url: String,
     pub created_at: String,
     pub score: f32,
+    /// The full indexed text, for display. Not serialised, so the MCP output
+    /// keeps its `snippet` form.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub content: String,
+}
+
+/// Default number of hits for [`search`].
+pub const DEFAULT_SEARCH_LIMIT: usize = 10;
+/// Default number of relations for [`get_related`] and [`get_context`].
+pub const DEFAULT_RELATION_LIMIT: usize = 25;
+/// Default number of entries for [`get_timeline`].
+pub const DEFAULT_TIMELINE_LIMIT: usize = 50;
+/// Default number of records for [`get_changes`].
+pub const DEFAULT_CHANGES_LIMIT: usize = 200;
+
+/// Filters applied to search hits before the limit, so a filtered search still
+/// returns up to `limit` matching hits.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SearchFilter {
+    /// Only hits from this source, e.g. `"slack"`.
+    pub source: Option<String>,
+    /// Only records created at or after this time.
+    pub created_after: Option<DateTime<Utc>>,
+    /// Only records created strictly before this time.
+    pub created_before: Option<DateTime<Utc>>,
+    /// Only records whose author or a participant matches this name
+    /// (case-insensitive).
+    pub participant: Option<String>,
+}
+
+/// Candidates fetched for a search start at this many times the limit.
+const SEARCH_POOL_FACTOR: usize = 4;
+/// Most candidates one search will fetch from the indexes.
+const SEARCH_POOL_MAX: usize = 4096;
+
+/// Hybrid search with filters applied before the limit.
+///
+/// The indexes are queried for a pool of candidates, which is filtered and cut
+/// to `limit`. When too few candidates match, a larger pool is fetched, up to
+/// [`SEARCH_POOL_MAX`]. An empty query, or a query beyond that bound, can return
+/// fewer than `limit` hits.
+///
+/// # Errors
+/// Returns an error if the query cannot be embedded (for example, the embedder
+/// is not ready), the vector index cannot be searched, or the filters need
+/// records that cannot be read from Parquet.
+pub async fn search(
+    config: &KbConfig,
+    embedder: Arc<Embedder>,
+    query: &str,
+    filter: &SearchFilter,
+    limit: usize,
+) -> Result<Vec<SearchHit>> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    let mut pool = limit
+        .saturating_mul(SEARCH_POOL_FACTOR)
+        .min(SEARCH_POOL_MAX);
+    loop {
+        let candidates =
+            kb_storage::hybrid_search(config, Arc::clone(&embedder), query, pool).await?;
+        // Fewer candidates than asked for means the indexes have no more to give.
+        let exhausted = candidates.len() < pool;
+        let mut hits = filter_hits(config, candidates, filter)?;
+        if hits.len() >= limit || exhausted || pool >= SEARCH_POOL_MAX {
+            hits.truncate(limit);
+            return Ok(hits);
+        }
+        pool = (pool * 2).min(SEARCH_POOL_MAX);
+    }
+}
+
+/// Keep the candidates that match `filter`, in rank order.
+fn filter_hits(
+    config: &KbConfig,
+    candidates: Vec<kb_storage::SearchResult>,
+    filter: &SearchFilter,
+) -> Result<Vec<SearchHit>> {
+    use std::collections::HashMap;
+
+    let needs_record = filter.created_after.is_some()
+        || filter.created_before.is_some()
+        || filter.participant.is_some();
+    // Only the date and participant filters read the record; the index already
+    // carries the source. A candidate with no record in Parquet fails them.
+    let records: HashMap<String, Record> = if needs_record {
+        let ids: Vec<&str> = candidates.iter().map(|c| c.id.as_str()).collect();
+        ParquetStore::new(config)
+            .get_by_ids(&ids)?
+            .into_iter()
+            .map(|r| (r.id.clone(), r))
+            .collect()
+    } else {
+        HashMap::new()
+    };
+
+    Ok(candidates
+        .into_iter()
+        .filter(|c| filter.source.as_deref().is_none_or(|s| c.source == s))
+        .filter(|c| !c.content.trim().is_empty())
+        .filter(|c| {
+            !needs_record
+                || records
+                    .get(&c.id)
+                    .is_some_and(|r| record_matches(r, filter))
+        })
+        .map(|c| {
+            let snippet: String = c.content.chars().take(400).collect();
+            SearchHit {
+                record_id: c.id,
+                source: c.source,
+                title: c.title,
+                snippet,
+                url: c.url,
+                created_at: c.created_at,
+                score: c.score,
+                content: c.content,
+            }
+        })
+        .collect())
+}
+
+/// Whether a record passes the date and participant parts of `filter`.
+fn record_matches(record: &Record, filter: &SearchFilter) -> bool {
+    filter
+        .created_after
+        .is_none_or(|after| record.created_at >= after)
+        && filter
+            .created_before
+            .is_none_or(|before| record.created_at < before)
+        && filter.participant.as_deref().is_none_or(|p| {
+            record.author.eq_ignore_ascii_case(p)
+                || record
+                    .participants
+                    .iter()
+                    .any(|x| x.eq_ignore_ascii_case(p))
+        })
+}
+
+/// A user-supplied entity reference or relation kind that did not parse.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParseRefError {
+    /// Not a canonical entity reference such as `linear:AB-123`.
+    Entity(String),
+    /// Not a relation kind tag such as `references`.
+    RelationKind(String),
+}
+
+impl std::fmt::Display for ParseRefError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Entity(s) => write!(f, "invalid entity reference '{s}'"),
+            Self::RelationKind(k) => write!(f, "unknown relation kind '{k}'"),
+        }
+    }
+}
+
+impl std::error::Error for ParseRefError {}
+
+/// Parse a canonical entity reference such as `linear:AB-123`. Every surface
+/// that takes an entity from a user goes through here.
+///
+/// # Errors
+/// Returns [`ParseRefError::Entity`] when the text is not a canonical reference.
+pub fn parse_entity_ref(s: &str) -> std::result::Result<EntityRef, ParseRefError> {
+    s.parse::<EntityRef>()
+        .map_err(|_| ParseRefError::Entity(s.to_string()))
+}
+
+/// Parse a relation kind tag such as `references`. Every surface that takes a
+/// relation kind from a user goes through here.
+///
+/// # Errors
+/// Returns [`ParseRefError::RelationKind`] when the tag is not a known kind.
+pub fn parse_relation_kind(s: &str) -> std::result::Result<RelationKind, ParseRefError> {
+    RelationKind::from_tag(s).ok_or_else(|| ParseRefError::RelationKind(s.to_string()))
 }
 
 /// A lightweight record surfaced by the incremental change feed.
@@ -309,37 +487,6 @@ pub fn get_timeline(
     });
     entries.truncate(limit);
     Ok(entries)
-}
-
-/// Structured hybrid search. Reuses `hybrid_search` and maps hits to typed
-/// [`SearchHit`]s (carrying `record_id`), optionally filtered by source.
-///
-/// # Errors
-/// Returns error if search fails.
-pub async fn search(
-    config: &KbConfig,
-    embedder: Arc<Embedder>,
-    query: &str,
-    source_filter: Option<&str>,
-    limit: usize,
-) -> Result<Vec<SearchHit>> {
-    let results = kb_storage::hybrid_search(config, embedder, query, limit).await?;
-    Ok(results
-        .into_iter()
-        .filter(|r| source_filter.is_none_or(|s| r.source == s))
-        .map(|r| {
-            let snippet: String = r.content.chars().take(400).collect();
-            SearchHit {
-                record_id: r.id,
-                source: r.source,
-                title: r.title,
-                snippet,
-                url: r.url,
-                created_at: r.created_at,
-                score: r.score,
-            }
-        })
-        .collect())
 }
 
 /// Return a stable page of the latest version of records after an opaque cursor.

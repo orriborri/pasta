@@ -3,7 +3,8 @@ use rmcp::{schemars, tool, tool_router, transport::stdio, ErrorData, ServiceExt}
 
 use kb_core::{EntityRef, RelationKind};
 use kb_query::{
-    ChangePage, ContextView, EntityView, EvidenceView, RelatedView, SearchHit, TimelineEntry,
+    ChangePage, ContextView, EntityView, EvidenceView, ParseRefError, RelatedView, SearchFilter,
+    SearchHit, TimelineEntry,
 };
 use kb_storage::Embedder;
 use std::sync::Arc;
@@ -87,18 +88,18 @@ struct TimelineResponse {
     entries: Vec<TimelineEntry>,
 }
 
+fn invalid_params(e: &ParseRefError) -> ErrorData {
+    ErrorData::invalid_params(e.to_string(), None)
+}
+
 fn parse_entity(s: &str) -> Result<EntityRef, ErrorData> {
-    s.parse::<EntityRef>().map_err(|e| {
-        ErrorData::invalid_params(format!("invalid entity reference '{s}': {e}"), None)
-    })
+    kb_query::parse_entity_ref(s).map_err(|e| invalid_params(&e))
 }
 
 fn parse_kind(s: Option<&str>) -> Result<Option<RelationKind>, ErrorData> {
-    s.map_or(Ok(None), |k| {
-        RelationKind::from_tag(k)
-            .map(Some)
-            .ok_or_else(|| ErrorData::invalid_params(format!("unknown relation kind '{k}'"), None))
-    })
+    s.map(kb_query::parse_relation_kind)
+        .transpose()
+        .map_err(|e| invalid_params(&e))
 }
 
 fn query_err(e: &anyhow::Error) -> ErrorData {
@@ -146,12 +147,16 @@ impl KbServer {
         Parameters(p): Parameters<SearchKnowledgeParams>,
     ) -> Result<Json<SearchResponse>, ErrorData> {
         let config = pasta_common::config::kb_config();
-        let limit = p.limit.unwrap_or(10);
+        let limit = p.limit.unwrap_or(kb_query::DEFAULT_SEARCH_LIMIT);
+        let filter = SearchFilter {
+            source: p.source,
+            ..SearchFilter::default()
+        };
         let hits = kb_query::search(
             &config,
             Arc::clone(&self.embedder),
             &p.query,
-            p.source.as_deref(),
+            &filter,
             limit,
         )
         .await
@@ -167,7 +172,10 @@ impl KbServer {
         Parameters(p): Parameters<ChangesParams>,
     ) -> Result<Json<ChangePage>, ErrorData> {
         let config = pasta_common::config::kb_config();
-        let limit = p.limit.unwrap_or(200).clamp(1, 1000);
+        let limit = p
+            .limit
+            .unwrap_or(kb_query::DEFAULT_CHANGES_LIMIT)
+            .clamp(1, 1000);
         let page = kb_query::get_changes(&config, p.cursor.as_deref(), p.source.as_deref(), limit)
             .map_err(|e| query_err(&e))?;
         Ok(Json(page))
@@ -196,7 +204,7 @@ impl KbServer {
         let config = pasta_common::config::kb_config();
         let entity = parse_entity(&p.entity)?;
         let kind = parse_kind(p.kind.as_deref())?;
-        let limit = p.limit.unwrap_or(25);
+        let limit = p.limit.unwrap_or(kb_query::DEFAULT_RELATION_LIMIT);
         let view =
             kb_query::get_related(&config, &entity, kind, limit).map_err(|e| query_err(&e))?;
         Ok(Json(view))
@@ -224,7 +232,7 @@ impl KbServer {
     ) -> Result<Json<ContextView>, ErrorData> {
         let config = pasta_common::config::kb_config();
         let entity = parse_entity(&p.entity)?;
-        let limit = p.limit.unwrap_or(25);
+        let limit = p.limit.unwrap_or(kb_query::DEFAULT_RELATION_LIMIT);
         let view = kb_query::get_context(&config, &entity, limit).map_err(|e| query_err(&e))?;
         Ok(Json(view))
     }
@@ -238,7 +246,7 @@ impl KbServer {
     ) -> Result<Json<TimelineResponse>, ErrorData> {
         let config = pasta_common::config::kb_config();
         let entity = parse_entity(&p.entity)?;
-        let limit = p.limit.unwrap_or(50);
+        let limit = p.limit.unwrap_or(kb_query::DEFAULT_TIMELINE_LIMIT);
         let entries = kb_query::get_timeline(&config, &entity, limit).map_err(|e| query_err(&e))?;
         Ok(Json(TimelineResponse { entries }))
     }

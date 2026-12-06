@@ -25,7 +25,7 @@ enum Cmd {
     /// Hybrid search (vector + full-text + RRF merge)
     Search {
         query: Vec<String>,
-        #[arg(short, long, default_value = "10")]
+        #[arg(short, long, default_value_t = kb_query::DEFAULT_SEARCH_LIMIT)]
         limit: usize,
     },
     /// List records created within the last N days as JSON
@@ -46,7 +46,7 @@ enum Cmd {
         #[arg(short, long)]
         source: Option<String>,
         /// Maximum records to return (1-1000)
-        #[arg(short, long, default_value = "200")]
+        #[arg(short, long, default_value_t = kb_query::DEFAULT_CHANGES_LIMIT)]
         limit: usize,
         /// Emit the complete page as JSON
         #[arg(long)]
@@ -77,7 +77,7 @@ enum Cmd {
         /// Relation kind filter, one of: `references`, `authored_by`, `participated_in`, `part_of_thread`, `mentions`, `linked_to`
         #[arg(short, long)]
         kind: Option<String>,
-        #[arg(short, long, default_value = "25")]
+        #[arg(short, long, default_value_t = kb_query::DEFAULT_RELATION_LIMIT)]
         limit: usize,
         #[arg(long)]
         json: bool,
@@ -93,7 +93,7 @@ enum Cmd {
     Context {
         /// Canonical entity reference
         entity: String,
-        #[arg(short, long, default_value = "25")]
+        #[arg(short, long, default_value_t = kb_query::DEFAULT_RELATION_LIMIT)]
         limit: usize,
         #[arg(long)]
         json: bool,
@@ -102,7 +102,7 @@ enum Cmd {
     Timeline {
         /// Canonical entity reference
         entity: String,
-        #[arg(short, long, default_value = "50")]
+        #[arg(short, long, default_value_t = kb_query::DEFAULT_TIMELINE_LIMIT)]
         limit: usize,
         #[arg(long)]
         json: bool,
@@ -169,11 +169,14 @@ async fn cmd_sync(source_filter: Option<&str>) -> Result<()> {
 
 async fn cmd_search(config: &KbConfig, query: &str, limit: usize) -> Result<()> {
     let embedder = Arc::new(Embedder::init().await?);
-    let results = hybrid_search(config, embedder, query, limit).await?;
-    let results: Vec<_> = results
-        .into_iter()
-        .filter(|r| !r.content.trim().is_empty())
-        .collect();
+    let results = kb_query::search(
+        config,
+        embedder,
+        query,
+        &kb_query::SearchFilter::default(),
+        limit,
+    )
+    .await?;
 
     if results.is_empty() {
         println!("No results found.");
@@ -291,14 +294,8 @@ struct SearchHit {
     score: f32,
 }
 
-/// Parse a canonical `EntityRef` from a CLI string argument.
-fn parse_entity(s: &str) -> Result<kb_core::EntityRef> {
-    s.parse::<kb_core::EntityRef>()
-        .map_err(|e| anyhow::anyhow!("{e}"))
-}
-
 fn cmd_entity(config: &KbConfig, entity: &str, json: bool) -> Result<()> {
-    let entity = parse_entity(entity)?;
+    let entity = kb_query::parse_entity_ref(entity)?;
     let view = kb_query::get_entity(config, &entity)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&view)?);
@@ -318,14 +315,8 @@ fn cmd_related(
     limit: usize,
     json: bool,
 ) -> Result<()> {
-    let entity = parse_entity(entity)?;
-    let kind_filter = match kind {
-        None => None,
-        Some(k) => Some(
-            kb_core::RelationKind::from_tag(k)
-                .ok_or_else(|| anyhow::anyhow!("unknown relation kind '{k}'"))?,
-        ),
-    };
+    let entity = kb_query::parse_entity_ref(entity)?;
+    let kind_filter = kind.map(kb_query::parse_relation_kind).transpose()?;
     let view = kb_query::get_related(config, &entity, kind_filter, limit)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&view)?);
@@ -366,7 +357,7 @@ fn cmd_evidence(config: &KbConfig, record_ids: &[String], json: bool) -> Result<
 }
 
 fn cmd_context(config: &KbConfig, entity: &str, limit: usize, json: bool) -> Result<()> {
-    let entity = parse_entity(entity)?;
+    let entity = kb_query::parse_entity_ref(entity)?;
     let ctx = kb_query::get_context(config, &entity, limit)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&ctx)?);
@@ -392,7 +383,7 @@ fn cmd_context(config: &KbConfig, entity: &str, limit: usize, json: bool) -> Res
 }
 
 fn cmd_timeline(config: &KbConfig, entity: &str, limit: usize, json: bool) -> Result<()> {
-    let entity = parse_entity(entity)?;
+    let entity = kb_query::parse_entity_ref(entity)?;
     let entries = kb_query::get_timeline(config, &entity, limit)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&entries)?);

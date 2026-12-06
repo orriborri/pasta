@@ -24,7 +24,9 @@ const K: f32 = 60.0;
 /// Run vector + full-text in parallel, merge with Reciprocal Rank Fusion.
 ///
 /// # Errors
-/// Returns error if the text index cannot be opened.
+/// Returns error if the text index cannot be opened, or if the vector search
+/// fails (for example the embedder is not ready). A failed vector search is
+/// never reported as an empty result.
 #[allow(clippy::cast_precision_loss)]
 pub async fn hybrid_search(
     config: &KbConfig,
@@ -36,10 +38,7 @@ pub async fn hybrid_search(
     let text_index = TextIndex::open(config)?;
 
     // Run both searches
-    let vector_results = vector_store
-        .search(query, limit * 2)
-        .await
-        .unwrap_or_default();
+    let vector_results = vector_store.search(query, limit * 2).await?;
     let text_results = text_index.search(query, limit * 2).unwrap_or_default();
 
     // RRF merge: score = sum(1 / (k + rank)) across result lists

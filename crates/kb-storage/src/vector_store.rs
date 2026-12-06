@@ -169,8 +169,19 @@ impl VectorStore {
     /// # Errors
     /// Returns error if the query cannot be embedded or the `LanceDB` search fails.
     pub async fn search(&self, query: &str, limit: usize) -> Result<Vec<VectorResult>> {
+        // Embedding first, so an embedder that is not ready is an error even
+        // when the index is empty.
         let qv = self.embedder.embed(query).await.context("embed query")?;
         let db = connect(&self.db_path).execute().await?;
+        // No table yet means nothing has been indexed: an empty result, not a failure.
+        if !db
+            .table_names()
+            .execute()
+            .await?
+            .contains(&TABLE_NAME.to_string())
+        {
+            return Ok(Vec::new());
+        }
         let table = db.open_table(TABLE_NAME).execute().await?;
 
         let results = table.vector_search(qv)?.limit(limit).execute().await?;
