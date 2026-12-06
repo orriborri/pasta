@@ -108,7 +108,7 @@ fn rebuild_from_records_produces_expected_graph() {
     let relations = relations_from_records(&records);
 
     let store = GraphStore::open_path(&dir.db("graph.db")).unwrap();
-    store.rebuild(&records, &relations).unwrap();
+    store.replace_all(&records, &relations).unwrap();
 
     // The mentioned ticket, both people, the commit, and the thread are entities.
     let issue = EntityRef::new(EntityKind::LinearIssue, "AB-123");
@@ -146,11 +146,11 @@ fn rebuild_is_reproducible() {
 
     let dir_a = TempDir::new();
     let a = GraphStore::open_path(&dir_a.db("a.db")).unwrap();
-    a.rebuild(&records, &relations).unwrap();
+    a.replace_all(&records, &relations).unwrap();
 
     let dir_b = TempDir::new();
     let b = GraphStore::open_path(&dir_b.db("b.db")).unwrap();
-    b.rebuild(&records, &relations).unwrap();
+    b.replace_all(&records, &relations).unwrap();
 
     assert_eq!(a.entity_count().unwrap(), b.entity_count().unwrap());
     assert_eq!(a.relation_count().unwrap(), b.relation_count().unwrap());
@@ -158,7 +158,7 @@ fn rebuild_is_reproducible() {
     // Deleting and rebuilding the same store yields identical counts.
     let before_e = a.entity_count().unwrap();
     let before_r = a.relation_count().unwrap();
-    a.rebuild(&records, &relations).unwrap();
+    a.replace_all(&records, &relations).unwrap();
     assert_eq!(a.entity_count().unwrap(), before_e);
     assert_eq!(a.relation_count().unwrap(), before_r);
 }
@@ -174,7 +174,7 @@ fn endpoint_without_backing_record_is_stored_with_evidence() {
     let relations = relations_from_records(&records);
 
     let store = GraphStore::open_path(&dir.db("graph.db")).unwrap();
-    store.rebuild(&records, &relations).unwrap();
+    store.replace_all(&records, &relations).unwrap();
 
     let issue = EntityRef::new(EntityKind::LinearIssue, "ZZ-999");
     assert!(

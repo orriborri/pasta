@@ -77,16 +77,15 @@ impl TextIndex {
         })
     }
 
-    /// Delete all docs and recreate a fresh index.
+    /// Delete every document in the index.
     ///
     /// # Errors
-    /// Returns error if the existing index cannot be removed or a fresh one cannot be created.
-    pub fn clear(config: &KbConfig) -> Result<Self> {
-        let dir = config.index_dir();
-        if dir.exists() {
-            fs::remove_dir_all(&dir)?;
-        }
-        Self::open(config)
+    /// Returns error if the index writer cannot delete or commit.
+    pub fn clear(&self) -> Result<()> {
+        let mut writer: IndexWriter = self.index.writer(50_000_000)?;
+        writer.delete_all_documents()?;
+        writer.commit()?;
+        Ok(())
     }
 
     /// Add or replace records in the index.

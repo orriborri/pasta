@@ -10,7 +10,7 @@ use anyhow::Result;
 use chrono::{DateTime, Utc};
 use kb_core::{Derivation, EntityRef, KbConfig, Record, Relation, RelationKind};
 use rusqlite::Connection;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 
 /// A relation as read back from the graph.
@@ -63,41 +63,6 @@ impl GraphStore {
         })
     }
 
-    /// Rebuild the entire graph from scratch, transactionally: clear all rows,
-    /// insert entities (from record entities and every relation endpoint), then
-    /// insert relations. This is the authoritative path used by `kb reindex`.
-    ///
-    /// # Errors
-    /// Returns error if any database write fails.
-    ///
-    /// # Panics
-    /// Panics if the connection mutex is poisoned.
-    pub fn rebuild(&self, records: &[Record], relations: &[Relation]) -> Result<()> {
-        let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction()?;
-        tx.execute("DELETE FROM relations", [])?;
-        tx.execute("DELETE FROM entities", [])?;
-
-        // Entities from record-declared references + all relation endpoints.
-        for r in records {
-            for ent in &r.entities {
-                if let Ok(e) = ent.parse::<EntityRef>() {
-                    insert_entity(&tx, &e)?;
-                }
-            }
-        }
-        for rel in relations {
-            insert_entity(&tx, &rel.subject)?;
-            insert_entity(&tx, &rel.object)?;
-        }
-        for rel in relations {
-            insert_relation(&tx, rel)?;
-        }
-        tx.commit()?;
-        drop(conn);
-        Ok(())
-    }
-
     /// Incrementally upsert relations (and their endpoint entities). Idempotent
     /// on the relation key. Used by the sync path between reindexes.
     ///
@@ -121,6 +86,7 @@ impl GraphStore {
 
     /// Replace the current relations for these evidence IDs, including records
     /// whose new version has no relations. Historical snapshots stay in Parquet.
+    /// Sync and full rebuild both write through this path.
     ///
     /// # Errors
     /// Returns an error if the transaction cannot be committed.
@@ -130,22 +96,27 @@ impl GraphStore {
     pub fn replace_records(&self, records: &[Record], relations: &[Relation]) -> Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
-        for record in records {
-            tx.execute(
-                "DELETE FROM relations WHERE evidence_record_id = ?1",
-                [&record.id],
-            )?;
-            for entity in &record.entities {
-                if let Ok(entity) = entity.parse::<EntityRef>() {
-                    insert_entity(&tx, &entity)?;
-                }
-            }
-        }
-        for relation in relations {
-            insert_entity(&tx, &relation.subject)?;
-            insert_entity(&tx, &relation.object)?;
-            insert_relation(&tx, relation)?;
-        }
+        write_records(&tx, records, relations)?;
+        tx.commit()?;
+        drop(conn);
+        Ok(())
+    }
+
+    /// Drop every entity and relation, then write `records` and `relations`, in
+    /// one transaction. Used by a full rebuild, so the graph never holds rows
+    /// from records that are no longer current.
+    ///
+    /// # Errors
+    /// Returns error if any database write fails.
+    ///
+    /// # Panics
+    /// Panics if the connection mutex is poisoned.
+    pub fn replace_all(&self, records: &[Record], relations: &[Relation]) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM relations", [])?;
+        tx.execute("DELETE FROM entities", [])?;
+        write_records(&tx, records, relations)?;
         tx.commit()?;
         drop(conn);
         Ok(())
@@ -374,17 +345,28 @@ fn incident_key(r: &StoredRelation) -> String {
     )
 }
 
-/// Delete the graph database file if it exists (used before a full rebuild).
-///
-/// # Errors
-/// Returns error if the file exists but cannot be removed.
-pub fn remove_graph_db(config: &KbConfig) -> Result<()> {
-    remove_path(&config.graph_path())
-}
-
-fn remove_path(path: &PathBuf) -> Result<()> {
-    if path.exists() {
-        std::fs::remove_file(path)?;
+/// Write the endpoints of `records`' declared entities and `relations`, replacing
+/// each record's current relations first. Shared by sync and full rebuild.
+fn write_records(
+    tx: &rusqlite::Transaction<'_>,
+    records: &[Record],
+    relations: &[Relation],
+) -> Result<()> {
+    for record in records {
+        tx.execute(
+            "DELETE FROM relations WHERE evidence_record_id = ?1",
+            [&record.id],
+        )?;
+        for entity in &record.entities {
+            if let Ok(entity) = entity.parse::<EntityRef>() {
+                insert_entity(tx, &entity)?;
+            }
+        }
+    }
+    for relation in relations {
+        insert_entity(tx, &relation.subject)?;
+        insert_entity(tx, &relation.object)?;
+        insert_relation(tx, relation)?;
     }
     Ok(())
 }
@@ -427,7 +409,7 @@ mod tests {
             "git-repo-abc123",
             Derivation::rule("mention:linear"),
         )];
-        store.rebuild(&[], &relations).unwrap();
+        store.replace_all(&[], &relations).unwrap();
         assert_eq!(store.relation_count().unwrap(), 1);
         assert_eq!(store.entity_count().unwrap(), 2);
         assert!(store.has_entity(&commit).unwrap());
@@ -448,7 +430,7 @@ mod tests {
             "slack-C1-1.0",
             Derivation::rule("mention:linear"),
         )];
-        store.rebuild(&[], &relations).unwrap();
+        store.replace_all(&[], &relations).unwrap();
         assert!(store.has_entity(&issue).unwrap());
         let by_ev = store.relations_by_evidence("slack-C1-1.0").unwrap();
         assert_eq!(by_ev.len(), 1);

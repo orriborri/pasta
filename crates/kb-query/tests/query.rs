@@ -75,7 +75,7 @@ fn setup() -> TempConfig {
     ParquetStore::new(&tc.config).write(&records).unwrap();
     let relations = kb_pipeline_relations(&records);
     let graph = GraphStore::open(&tc.config).unwrap();
-    graph.rebuild(&records, &relations).unwrap();
+    graph.replace_all(&records, &relations).unwrap();
 
     tc
 }
