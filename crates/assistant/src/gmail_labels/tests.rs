@@ -56,7 +56,7 @@ impl Fixture {
         let record_id = format!("gmail-message-{}", hash(body_json.as_bytes()));
         let directory = root.path().join("originals/messages");
         std::fs::create_dir_all(&directory).unwrap();
-        std::fs::write(directory.join(format!("{record_id}.json")), serde_json::to_vec(&json!({"version":1,"message":{"id":record_id,"source":"gmail","kind":"message","content":body_json}})).unwrap()).unwrap();
+        std::fs::write(directory.join(format!("{record_id}.json")), serde_json::to_vec(&json!({"version":1,"message":{"id":record_id,"source":"gmail","kind":"message","content":body_json},"attachments":[]})).unwrap()).unwrap();
         let context = LabelContext {
             registry,
             evidence_dir: root.path().join("originals"),

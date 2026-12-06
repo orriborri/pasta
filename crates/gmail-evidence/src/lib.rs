@@ -58,13 +58,13 @@ pub struct AttachmentReference {
 /// One message's manifest.
 ///
 /// `M` is the message record the writer stores; readers that only need the identity
-/// fields use [`MessageEntry`]. A missing `attachments` list reads as none, which is
-/// what the assistant has always accepted.
+/// fields use [`MessageEntry`]. Every manifest the writer has published lists its
+/// attachments, even when there are none, so a manifest without the list is rejected
+/// rather than replayed as a message with no attachments.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Manifest<M> {
     pub version: u8,
     pub message: M,
-    #[serde(default)]
     pub attachments: Vec<AttachmentReference>,
 }
 

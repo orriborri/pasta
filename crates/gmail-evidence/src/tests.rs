@@ -250,3 +250,48 @@ fn an_empty_configured_directory_counts_as_unset() {
     }
     assert_eq!(resolve_evidence_dir(None, || Some(PathBuf::new())), None);
 }
+
+/// A manifest exactly as the fetcher wrote it before this crate existed (version 1, one
+/// text attachment), produced by the pre-change `EvidenceStore` and stored byte for byte.
+const PRE_CHANGE_MANIFEST: &str = include_str!("../fixtures/pre_change_manifest.json");
+const PRE_CHANGE_ID: &str =
+    "gmail-message-539a0a7f0783ea7ae979c4c03a61c73931d69713d0ec905d7bb482055d3abedb";
+
+#[test]
+fn a_manifest_written_before_this_crate_still_reads() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("messages")).unwrap();
+    std::fs::write(
+        manifest_file(root.path(), PRE_CHANGE_ID),
+        PRE_CHANGE_MANIFEST,
+    )
+    .unwrap();
+
+    let retained = read_retained_message(root.path(), PRE_CHANGE_ID).unwrap();
+    let manifest =
+        read_manifest::<MessageEntry>(&manifest_file(root.path(), PRE_CHANGE_ID)).unwrap();
+
+    assert_eq!(retained.account, "owner@example.com");
+    assert_eq!(retained.message_id, "a1");
+    assert!(message_version(&retained.full_message, "a1").is_ok());
+    assert_eq!(retained_message_ids(root.path()).unwrap(), [PRE_CHANGE_ID]);
+    assert_eq!(manifest.attachments.len(), 1);
+    assert_eq!(manifest.attachments[0].part_path, "0.1");
+}
+
+#[test]
+fn a_manifest_without_its_attachment_list_is_rejected() {
+    let root = tempfile::tempdir().unwrap();
+    let id = write_manifest(
+        root.path(),
+        snapshot_text(&full_message("original")),
+        FORMAT_VERSION,
+    );
+    let path = manifest_file(root.path(), &id);
+    let mut manifest: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    manifest.as_object_mut().unwrap().remove("attachments");
+    std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+
+    assert!(read_manifest::<MessageEntry>(&path).is_err());
+    assert!(read_retained_message(root.path(), &id).is_err());
+}

@@ -209,3 +209,44 @@ fn declared_charsets_do_not_silently_reinterpret_valid_utf8_bytes() {
         }
     }
 }
+
+/// A manifest the fetcher wrote before `pasta-gmail-evidence` existed, byte for byte.
+const PRE_CHANGE_MANIFEST: &str =
+    include_str!("../../../gmail-evidence/fixtures/pre_change_manifest.json");
+
+#[test]
+fn evidence_written_before_the_shared_format_replays_and_is_rewritten_identically() {
+    let root = tempfile::tempdir().unwrap();
+    let store = EvidenceStore::open(root.path()).unwrap();
+    let mut full = super::super::tests::full_message("a1", "Original message");
+    full["message"]["payload"] =
+        fixture("notes.txt", "text/plain", "aGVsbG8", 5)["message"]["payload"].clone();
+    let parent = super::super::message_to_record(
+        "owner@example.com",
+        "a1",
+        &["Invoices".into()],
+        full.clone(),
+    )
+    .unwrap();
+    let id = parent.id.clone();
+    let part = discover(&full).unwrap().remove(0);
+    let download = root.path().join("download");
+    std::fs::write(&download, b"hello").unwrap();
+    let blob = store
+        .retain("owner@example.com", "a1", &part, &download)
+        .unwrap();
+    // The old file is already on disk, as after an upgrade.
+    let path = root.path().join("messages").join(format!("{id}.json"));
+    std::fs::write(&path, PRE_CHANGE_MANIFEST).unwrap();
+
+    // Re-fetching the same message must not hit the immutable-manifest conflict.
+    let written = store.finish(parent, vec![(part, blob)]).unwrap();
+    let replayed = read_records(root.path()).unwrap();
+
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), PRE_CHANGE_MANIFEST);
+    assert_eq!(replayed.len(), 2);
+    assert_eq!(
+        replayed.iter().map(|r| &r.id).collect::<Vec<_>>(),
+        written.iter().map(|r| &r.id).collect::<Vec<_>>()
+    );
+}
