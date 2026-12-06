@@ -24,9 +24,9 @@ const K: f32 = 60.0;
 /// Run vector + full-text in parallel, merge with Reciprocal Rank Fusion.
 ///
 /// # Errors
-/// Returns error if the text index cannot be opened, or if the vector search
-/// fails (for example the embedder is not ready). A failed vector search is
-/// never reported as an empty result.
+/// Returns error if the text index cannot be opened or searched, or if the
+/// vector search fails (for example the embedder is not ready). A failed search
+/// is never reported as an empty result.
 pub async fn hybrid_search(
     config: &KbConfig,
     embedder: Arc<Embedder>,
@@ -41,7 +41,8 @@ pub async fn hybrid_search(
 /// caller that searches repeatedly embeds the query once.
 ///
 /// # Errors
-/// Returns error if the text index cannot be opened or the vector search fails.
+/// Returns error if the text index cannot be opened or searched, or the vector
+/// search fails.
 pub async fn hybrid_search_by_vector(
     config: &KbConfig,
     embedder: Arc<Embedder>,
@@ -55,7 +56,7 @@ pub async fn hybrid_search_by_vector(
     let vector_results = vector_store
         .search_by_vector(query_vector, limit * 2)
         .await?;
-    let text_results = text_index.search(query, limit * 2).unwrap_or_default();
+    let text_results = text_index.search(query, limit * 2)?;
     Ok(fuse(vector_results, text_results, limit))
 }
 
@@ -63,11 +64,9 @@ pub async fn hybrid_search_by_vector(
 /// callers that report a degraded search when the vector half is unavailable.
 ///
 /// # Errors
-/// Returns error if the text index cannot be opened.
+/// Returns error if the text index cannot be opened or searched.
 pub fn text_search(config: &KbConfig, query: &str, limit: usize) -> Result<Vec<SearchResult>> {
-    let text_results = TextIndex::open(config)?
-        .search(query, limit * 2)
-        .unwrap_or_default();
+    let text_results = TextIndex::open(config)?.search(query, limit * 2)?;
     Ok(fuse(Vec::new(), text_results, limit))
 }
 

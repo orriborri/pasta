@@ -31,8 +31,9 @@ system SHALL return full-text hits with a `degraded` reason saying what failed.
 
 ### Requirement: Single search entry point
 The system SHALL expose one search entry point (`kb_query::search`). The MCP
-`search_knowledge` tool and `kb search` use it. The daemon's
-`crates/backend/src/kb_search.rs` and `kb serve`'s `/search` move onto it in #16.
+`search_knowledge` tool, `kb search`, `kb serve`'s `/search` endpoint and the
+daemon's `crates/backend/src/kb_search.rs` all use it. A search that fails
+outright is an error status on `/search`, never an empty result.
 
 #### Scenario: MCP search goes through the single path
 - **WHEN** an agent calls `search_knowledge` with a source filter
