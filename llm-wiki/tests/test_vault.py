@@ -223,6 +223,11 @@ class WikiToolkitTests(unittest.TestCase):
             with self.assertRaises(wiki.WikiError):
                 wiki.advance(root, plan, changes)
 
+    def test_proposed_jd_ids_are_not_wiki_targets(self):
+        entries = [{"jd_id": "41.13", "label": "Training", "state": "approved", "publication_enabled": True},
+                   {"jd_id": "41.16", "label": "Pilot", "state": "proposed", "publication_enabled": True}]
+        self.assertEqual(wiki.routing_entries({"entries": entries}), [{"jd_id": "41.13", "label": "Training"}])
+
     def test_jdex_patch_requires_enabled_matching_id(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

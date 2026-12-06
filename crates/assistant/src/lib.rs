@@ -473,3 +473,5 @@ mod tests {
 
 pub mod folder_mappings;
 pub mod gmail_labels;
+
+pub mod jd_proposals;
