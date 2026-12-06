@@ -1,6 +1,7 @@
+use crate::fetcher::{ready_fetch, FetchFuture, Fetcher};
 use anyhow::Result;
 use chrono::{DateTime, Utc};
-use kb_core::{Kind, Record, Source};
+use kb_core::{Kind, Record, Source, SyncState};
 use pasta_common::vault::Vault;
 use std::fs;
 use std::path::Path;
@@ -125,6 +126,13 @@ impl VaultFetcher {
             entities: vec![],
             tags: vec![tag.to_string()],
         })
+    }
+}
+
+/// The vault has no cursor, so the saved state is unused.
+impl Fetcher for VaultFetcher {
+    fn fetch<'a>(&'a self, _state: &'a SyncState) -> FetchFuture<'a> {
+        ready_fetch(Self::fetch(self))
     }
 }
 

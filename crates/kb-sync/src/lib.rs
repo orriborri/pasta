@@ -1,11 +1,13 @@
 pub mod indexer;
+pub mod registry;
 
 use anyhow::Result;
 use chrono::Local;
 use indexer::{Indexer, RebuildReport, RebuildScope};
-use kb_core::{Record, Source, SyncState};
+use kb_core::{KbConfig, Record, Source, SyncState};
 use kb_storage::{Embedder, GraphStore, ParquetStore, TextIndex, VectorStore};
 use pasta_common::vault::Vault;
+use registry::SourceRegistry;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -66,58 +68,37 @@ pub async fn fetch_with_lookback(sources: &[&str], lookback_days: i64) -> Result
 
 async fn fetch_outcome_with_lookback(sources: &[&str], lookback_days: i64) -> Result<FetchOutcome> {
     let config = pasta_common::config::kb_config();
-    let parquet = ParquetStore::new(&config);
+    let registry = SourceRegistry::from_config(pasta_common::config::get(), Vault::from_config());
+    fetch_with_registry(&config, &registry, sources, lookback_days).await
+}
+
+/// Fetch each named source, committing a source's cursors only when its records
+/// are saved. Registered sources run through their [`Fetcher`]; the others use
+/// the legacy per-source code below.
+async fn fetch_with_registry(
+    config: &KbConfig,
+    registry: &SourceRegistry,
+    sources: &[&str],
+    lookback_days: i64,
+) -> Result<FetchOutcome> {
+    let parquet = ParquetStore::new(config);
 
     let mut all_records: Vec<Record> = Vec::new();
     let mut successful_sources = Vec::new();
 
     for src in sources {
         // Each source stages its own cursors; failed sources discard them.
-        let state = SyncState::open_staged(&config)?;
+        let state = SyncState::open_staged(config)?;
         // Fetch each source independently. A single source failing (e.g. an
         // expired credential) must NOT abort the whole cycle — log it and
         // continue so the remaining sources still produce feeds/records.
-        let result: Result<Vec<Record>> = match *src {
-            "slack" => {
-                kb_fetchers::slack::SlackFetcher::new()
-                    .with_lookback_days(lookback_days)
-                    .fetch(&state)
-                    .await
+        let result = if let Some(entry) = registry.get(src) {
+            entry.fetcher.fetch(&state).await
+        } else {
+            match fetch_legacy(src, &state, lookback_days).await {
+                Some(result) => result,
+                None => continue,
             }
-            "gmail" => kb_fetchers::gmail::GmailFetcher::new().fetch(&state).await,
-            "linear" => {
-                kb_fetchers::linear::LinearFetcher::new()
-                    .fetch(&state)
-                    .await
-            }
-            "gitlab" => {
-                kb_fetchers::gitlab::GitLabFetcher::new()
-                    .fetch(&state)
-                    .await
-            }
-            "git" => {
-                let repos = pasta_common::config::get()
-                    .repos
-                    .iter()
-                    .map(|r| r.path.clone())
-                    .collect();
-                kb_fetchers::git::GitFetcher::new(repos).fetch(&state)
-            }
-            "vault" => kb_fetchers::vault::VaultFetcher::new(Vault::from_config()).fetch(),
-            "calendar" => {
-                let cal_ids = pasta_common::config::get().gog.calendar_ids.clone();
-                kb_fetchers::calendar::CalendarFetcher::new()
-                    .with_calendar_ids(cal_ids)
-                    .fetch(&state)
-                    .await
-            }
-            "gmail-evidence" => kb_fetchers::gmail::GmailFetcher::new().retained_records(),
-            "assistant" => std::env::var_os("PASTA_ASSISTANT_DATABASE").map_or_else(
-                || Ok(vec![]),
-                |p| kb_fetchers::assistant::fetch(Path::new(&p)),
-            ),
-            "gdocs" => kb_fetchers::gdocs::GdocsFetcher::new().fetch(&state).await,
-            _ => continue,
         };
         match result {
             Ok(records) => {
@@ -136,6 +117,40 @@ async fn fetch_outcome_with_lookback(sources: &[&str], lookback_days: i64) -> Re
     Ok(FetchOutcome {
         records: all_records,
         successful_sources,
+    })
+}
+
+/// Fetch one source that has not moved onto the registry yet. `None` for a name
+/// that no source has.
+async fn fetch_legacy(
+    src: &str,
+    state: &SyncState,
+    lookback_days: i64,
+) -> Option<Result<Vec<Record>>> {
+    Some(match src {
+        "slack" => {
+            kb_fetchers::slack::SlackFetcher::new()
+                .with_lookback_days(lookback_days)
+                .fetch(state)
+                .await
+        }
+        "gmail" => kb_fetchers::gmail::GmailFetcher::new().fetch(state).await,
+        "linear" => kb_fetchers::linear::LinearFetcher::new().fetch(state).await,
+        "gitlab" => kb_fetchers::gitlab::GitLabFetcher::new().fetch(state).await,
+        "calendar" => {
+            let cal_ids = pasta_common::config::get().gog.calendar_ids.clone();
+            kb_fetchers::calendar::CalendarFetcher::new()
+                .with_calendar_ids(cal_ids)
+                .fetch(state)
+                .await
+        }
+        "gmail-evidence" => kb_fetchers::gmail::GmailFetcher::new().retained_records(),
+        "assistant" => std::env::var_os("PASTA_ASSISTANT_DATABASE").map_or_else(
+            || Ok(vec![]),
+            |p| kb_fetchers::assistant::fetch(Path::new(&p)),
+        ),
+        "gdocs" => kb_fetchers::gdocs::GdocsFetcher::new().fetch(state).await,
+        _ => return None,
     })
 }
 
@@ -584,6 +599,8 @@ fn format_calendar_feed(records: &[&Record]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kb_fetchers::fetcher::{FetchFuture, Fetcher};
+    use registry::SourceEntry;
 
     fn vault_record(url: &str) -> Record {
         let now = chrono::Utc::now();
@@ -682,6 +699,88 @@ mod tests {
 
         assert_eq!(feeds_dir(&first), Path::new("/scratch/vault-one/.feeds"));
         assert_eq!(feeds_dir(&second), Path::new("/scratch/vault-two/.feeds"));
+    }
+
+    /// A fake registered source. It stages a cursor, then returns its records,
+    /// or fails after staging so the test can see the cursor is discarded.
+    struct FakeFetcher {
+        cursor: &'static str,
+        records: Vec<Record>,
+        fail: bool,
+    }
+
+    impl Fetcher for FakeFetcher {
+        fn fetch<'a>(&'a self, state: &'a SyncState) -> FetchFuture<'a> {
+            Box::pin(async move {
+                state.update_window(self.cursor, "1", "2")?;
+                if self.fail {
+                    anyhow::bail!("expired credential");
+                }
+                Ok(self.records.clone())
+            })
+        }
+    }
+
+    fn fake_entry(name: &'static str, cursor: &'static str, id: &str, fail: bool) -> SourceEntry {
+        let now = chrono::Utc::now();
+        let record = Record {
+            id: Record::make_id(Source::Vault, id),
+            source: Source::Vault,
+            kind: kb_core::Kind::Doc,
+            title: id.into(),
+            content: "body".into(),
+            author: String::new(),
+            participants: vec![],
+            created_at: now,
+            updated_at: now,
+            url: id.into(),
+            thread_id: String::new(),
+            entities: vec![],
+            tags: vec![],
+        };
+        SourceEntry {
+            name,
+            fetcher: Box::new(FakeFetcher {
+                cursor,
+                records: vec![record],
+                fail,
+            }),
+            feed: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn failing_source_discards_its_cursor_and_the_others_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = kb_core::KbConfig {
+            data_dir: dir.path().join("kb"),
+        };
+        let registry = SourceRegistry::new(vec![
+            fake_entry("first", "first-cursor", "first-note", false),
+            fake_entry("broken", "broken-cursor", "broken-note", true),
+            fake_entry("last", "last-cursor", "last-note", false),
+        ]);
+
+        let outcome = fetch_with_registry(&config, &registry, &["first", "broken", "last"], 1)
+            .await
+            .unwrap();
+
+        assert_eq!(outcome.successful_sources, ["first", "last"]);
+        let fetched: Vec<&str> = outcome.records.iter().map(|r| r.title.as_str()).collect();
+        assert_eq!(fetched, ["first-note", "last-note"]);
+        let state = SyncState::open(&config).unwrap();
+        assert!(state.cursor("first-cursor").is_some());
+        assert!(state.cursor("last-cursor").is_some());
+        assert!(state.cursor("broken-cursor").is_none());
+        let stored: Vec<String> = ParquetStore::new(&config)
+            .current(None, None)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.title)
+            .collect();
+        assert!(stored.contains(&"first-note".to_string()));
+        assert!(stored.contains(&"last-note".to_string()));
+        assert!(!stored.contains(&"broken-note".to_string()));
     }
 
     #[test]
