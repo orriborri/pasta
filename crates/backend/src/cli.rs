@@ -12,7 +12,7 @@ pub async fn route_tasks() -> anyhow::Result<()> {
     // Auto-create initiative files + subfolders from Roadmap/ if missing in Tasks/
     let vault = Vault::from_config();
     let roadmap_dir = vault.roadmap();
-    let tasks_dir = vault.tasks();
+    let tasks_dir = vault.tasks()?;
 
     if let Ok(entries) = std::fs::read_dir(&roadmap_dir) {
         for entry in entries.flatten() {

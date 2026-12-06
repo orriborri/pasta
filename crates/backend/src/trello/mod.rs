@@ -79,16 +79,17 @@ pub async fn sync(vault: &Vault) -> anyhow::Result<()> {
     if !pasta_common::config::get().trello.enabled {
         return Ok(());
     }
+    let tasks_dir = vault.tasks()?;
     let trello = TrelloClient::from_config()?;
     let lists = ensure_lists(&trello).await?;
     let cards = trello.cards().await?;
-    let mut files = load_task_files(vault);
+    let mut files = load_task_files(vault, &tasks_dir);
 
     let by_id: HashMap<&str, &Card> = cards.iter().map(|c| (c.id.as_str(), c)).collect();
     let mut stats = Stats::default();
 
     pull_card_changes(&mut files, &by_id, &lists, &mut stats);
-    adopt_new_cards(vault, &cards, &lists, &mut stats);
+    adopt_new_cards(vault, &tasks_dir, &cards, &lists, &mut stats);
     push_task_changes(&trello, &mut files, &by_id, &lists, &mut stats).await;
 
     log("trello", &stats.to_string());
@@ -210,16 +211,16 @@ fn pull_card_changes(
 /// vault — including `Archive/` — are likewise left alone.
 fn adopt_new_cards(
     vault: &Vault,
+    tasks_dir: &std::path::Path,
     cards: &[Card],
     lists: &HashMap<String, String>,
     stats: &mut Stats,
 ) {
-    let linked = linked_card_ids(vault);
+    let linked = linked_card_ids(vault, tasks_dir);
     let list_names: HashMap<&str, &str> = lists
         .iter()
         .map(|(name, id)| (id.as_str(), name.as_str()))
         .collect();
-    let tasks_dir = vault.tasks();
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
 
     for card in cards.iter().filter(|c| !c.closed) {
@@ -256,8 +257,11 @@ fn adopt_new_cards(
 
 /// Every card id referenced anywhere in the vault, so archived tasks are not
 /// re-adopted from their leftover cards.
-fn linked_card_ids(vault: &Vault) -> std::collections::HashSet<String> {
-    [vault.tasks(), vault.archive()]
+fn linked_card_ids(
+    vault: &Vault,
+    tasks_dir: &std::path::Path,
+) -> std::collections::HashSet<String> {
+    [tasks_dir.to_path_buf(), vault.archive()]
         .iter()
         .flat_map(|dir| vault.walk_md(dir))
         .filter_map(|path| {
@@ -389,12 +393,11 @@ fn description(content: &str) -> String {
     parts.join("\n\n")
 }
 
-/// Task files eligible for sync: everything under `Tasks/` with a `status`.
+/// Task files eligible for sync: everything under the tasks folder with a `status`.
 /// Initiative parent files (no status) and Kanban boards are skipped.
-fn load_task_files(vault: &Vault) -> Vec<TaskFile> {
-    let dir = vault.tasks();
+fn load_task_files(vault: &Vault, tasks_dir: &std::path::Path) -> Vec<TaskFile> {
     vault
-        .walk_md(&dir)
+        .walk_md(tasks_dir)
         .into_iter()
         .filter_map(|path| {
             let content = std::fs::read_to_string(&path).ok()?;
@@ -411,4 +414,46 @@ fn load_task_files(vault: &Vault) -> Vec<TaskFile> {
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_card_typed_onto_the_board_becomes_a_task_in_the_tasks_role_folder() {
+        let root = std::env::temp_dir().join(format!("pasta-trello-adopt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let tasks = root.join("00-09 System/00 Management/00.02 Tasks");
+        std::fs::create_dir_all(&tasks).unwrap();
+        std::fs::create_dir_all(root.join("Tasks")).unwrap();
+        std::fs::write(
+            root.join("jdex-registry.json"),
+            r#"{"entries":[{"jd_id":"00.02","label":"Tasks","state":"management","role":"tasks"}]}"#,
+        )
+        .unwrap();
+        let vault = Vault::new(&root);
+        let cards = vec![Card {
+            id: "card1".to_string(),
+            name: "Call the dentist".to_string(),
+            desc: String::new(),
+            id_list: "list-today".to_string(),
+            closed: false,
+        }];
+        let lists = HashMap::from([("Today".to_string(), "list-today".to_string())]);
+        let tasks_dir = vault.tasks().unwrap();
+        let mut stats = Stats::default();
+
+        adopt_new_cards(&vault, &tasks_dir, &cards, &lists, &mut stats);
+
+        let created = tasks.join("trello-card1.md");
+        let text = std::fs::read_to_string(&created);
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(
+            text.is_ok(),
+            "the task must be written to the tasks role folder"
+        );
+        assert!(text.unwrap().contains("trello_card: card1"));
+        assert_eq!(stats.adopted, 1);
+    }
 }

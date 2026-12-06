@@ -1,13 +1,129 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::note;
 
-/// The JD ID of the management-area folder that holds the Intake, the daily
-/// notes and the triage state. `None` until a human approves that ID in the
-/// next ticket, so features that depend on it stay off until then.
-const INTAKE_JD_ID: Option<&str> = None;
+/// The JDex registry file at the vault root. Its entries may carry a `role`.
+pub const REGISTRY_FILE: &str = "jdex-registry.json";
+
+/// A management-area job that the JDex registry gives to one JD ID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Role {
+    /// Where captures and unsorted items wait for a human to file them.
+    Intake,
+    /// Where task files live.
+    Tasks,
+    /// Where daily and weekly notes live, one file per day or week.
+    Journal,
+}
+
+impl Role {
+    /// The value of a registry entry's `role` field.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Intake => "intake",
+            Self::Tasks => "tasks",
+            Self::Journal => "journal",
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        match text {
+            "intake" => Some(Self::Intake),
+            "tasks" => Some(Self::Tasks),
+            "journal" => Some(Self::Journal),
+            _ => None,
+        }
+    }
+}
+
+/// Why a role's folder could not be found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RoleError {
+    /// The registry is missing, unreadable or breaks the role rules.
+    Registry { path: PathBuf, reason: String },
+    /// No approved or management entry carries the role.
+    Unassigned { role: Role, path: PathBuf },
+    /// The role's JD ID does not resolve to exactly one folder.
+    Folder {
+        role: Role,
+        id: String,
+        source: JdError,
+    },
+}
+
+impl std::fmt::Display for RoleError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Registry { path, reason } => {
+                write!(f, "cannot use JDex registry {}: {reason}", path.display())
+            }
+            Self::Unassigned { role, path } => write!(
+                f,
+                "no approved JD ID has the `{}` role in {}; give one management JD ID \"role\": \"{}\"",
+                role.as_str(),
+                path.display(),
+                role.as_str()
+            ),
+            Self::Folder { role, id, source } => write!(
+                f,
+                "the `{}` role's JD ID {id} has no usable folder: {source}",
+                role.as_str()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for RoleError {}
+
+/// The approved role holders in a registry's JSON text. A role may be on an
+/// entry of any state, but it must sit in the management area `00–09`, and
+/// only one approved or management entry may hold each role.
+fn parse_roles(text: &str) -> Result<HashMap<Role, String>, String> {
+    #[derive(serde::Deserialize)]
+    struct Registry {
+        entries: Vec<Entry>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Entry {
+        jd_id: String,
+        #[serde(default)]
+        state: Option<String>,
+        #[serde(default)]
+        role: Option<String>,
+    }
+
+    let registry: Registry =
+        serde_json::from_str(text).map_err(|e| format!("not a JDex registry: {e}"))?;
+    let mut holders = HashMap::new();
+    for entry in registry.entries {
+        let Some(name) = entry.role else {
+            continue;
+        };
+        let role = Role::parse(&name)
+            .ok_or_else(|| format!("unknown role `{name}` on JD ID {}", entry.jd_id))?;
+        if !is_jd_id(&entry.jd_id) || !entry.jd_id.starts_with('0') {
+            return Err(format!(
+                "the `{}` role must be on a management JD ID 00-09, not {}",
+                role.as_str(),
+                entry.jd_id
+            ));
+        }
+        if !matches!(entry.state.as_deref(), Some("approved" | "management")) {
+            continue;
+        }
+        if let Some(other) = holders.insert(role, entry.jd_id.clone()) {
+            return Err(format!(
+                "the `{}` role is on both {other} and {}",
+                role.as_str(),
+                entry.jd_id
+            ));
+        }
+    }
+    Ok(holders)
+}
 
 /// Why a JD lookup could not give one answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -236,30 +352,40 @@ impl Vault {
         path
     }
 
-    /// The Intake folder, once its JD ID is approved. `None` until then, with
-    /// a warning so the features that need it are not silently off.
-    #[must_use]
-    pub fn intake_dir(&self) -> Option<PathBuf> {
-        let Some(id) = INTAKE_JD_ID else {
-            self.warn_once(
-                "Intake JD ID",
-                "no Intake JD ID is approved yet; the daily note, raw inbox and triage patterns are off",
-            );
-            return None;
+    /// The folder of the JD ID that the JDex registry gives `role`. The
+    /// registry is `jdex-registry.json` at the vault root, read on each call
+    /// so edits take effect at once.
+    ///
+    /// # Errors
+    /// Returns [`RoleError`] when the registry cannot be read, no approved
+    /// entry holds the role, or the holder's folder is missing or ambiguous.
+    pub fn role_dir(&self, role: Role) -> Result<PathBuf, RoleError> {
+        let path = self.root.join(REGISTRY_FILE);
+        let registry_error = |reason: String| RoleError::Registry {
+            path: path.clone(),
+            reason,
         };
-        match self.jd_folder(id) {
-            Ok(dir) => Some(dir),
-            Err(e) => {
-                eprintln!("Warning: Intake folder unavailable: {e}");
-                None
-            }
-        }
+        let text = fs::read_to_string(&path).map_err(|e| registry_error(e.to_string()))?;
+        let holders = parse_roles(&text).map_err(registry_error)?;
+        let Some(id) = holders.get(&role) else {
+            return Err(RoleError::Unassigned {
+                role,
+                path: path.clone(),
+            });
+        };
+        self.jd_folder(id).map_err(|source| RoleError::Folder {
+            role,
+            id: id.clone(),
+            source,
+        })
     }
 
-    /// Path to the tasks directory (`Tasks/`).
-    #[must_use]
-    pub fn tasks(&self) -> PathBuf {
-        self.named_dir("Tasks")
+    /// The task folder, the folder of the `tasks` role.
+    ///
+    /// # Errors
+    /// Returns [`RoleError`] when the `tasks` role has no usable folder.
+    pub fn tasks(&self) -> Result<PathBuf, RoleError> {
+        self.role_dir(Role::Tasks)
     }
 
     /// Path to the people directory (`People/`).
@@ -299,24 +425,28 @@ impl Vault {
         self.archive().join("Tasks-Stale")
     }
 
-    /// The daily note for `date`, in the Intake. `None` until the Intake exists.
-    #[must_use]
-    pub fn daily_note(&self, date: &str) -> Option<PathBuf> {
-        self.intake_dir()
-            .map(|dir| dir.join("Daily").join(format!("{date}.md")))
+    /// The daily note for `date` (`YYYY-MM-DD.md`), in the `journal` folder.
+    ///
+    /// # Errors
+    /// Returns [`RoleError`] when the `journal` role has no usable folder.
+    pub fn daily_note(&self, date: &str) -> Result<PathBuf, RoleError> {
+        Ok(self.role_dir(Role::Journal)?.join(format!("{date}.md")))
     }
 
-    /// Raw personal captures, in the Intake. `None` until the Intake exists.
-    #[must_use]
-    pub fn raw_inbox(&self) -> Option<PathBuf> {
-        self.intake_dir().map(|dir| dir.join("Raw"))
+    /// Raw personal captures, the `Raw` folder inside the `intake` folder.
+    ///
+    /// # Errors
+    /// Returns [`RoleError`] when the `intake` role has no usable folder.
+    pub fn raw_inbox(&self) -> Result<PathBuf, RoleError> {
+        Ok(self.role_dir(Role::Intake)?.join("Raw"))
     }
 
-    /// Triage patterns file, in the Intake. `None` until the Intake exists.
-    #[must_use]
-    pub fn triage_patterns_path(&self) -> Option<PathBuf> {
-        self.intake_dir()
-            .map(|dir| dir.join("triage-patterns.json"))
+    /// The triage patterns file, in the `intake` folder.
+    ///
+    /// # Errors
+    /// Returns [`RoleError`] when the `intake` role has no usable folder.
+    pub fn triage_patterns_path(&self) -> Result<PathBuf, RoleError> {
+        Ok(self.role_dir(Role::Intake)?.join("triage-patterns.json"))
     }
 }
 
@@ -343,7 +473,7 @@ pub const STATUS_PENDING: &str = "pending";
 /// Approved (active) task.
 pub const STATUS_OPEN: &str = "open";
 /// Pending task the user declined. The file is kept so the same kb record is
-/// not proposed again on the next inbox run, but it is hidden from task lists.
+/// not proposed again, but it is hidden from task lists.
 pub const STATUS_REJECTED: &str = "rejected";
 /// Completed task.
 pub const STATUS_DONE: &str = "done";
@@ -451,8 +581,12 @@ pub fn set_column_tag(content: &str, tag: &str) -> String {
     note::set(content, "tags", &format!("[{}]", tags.join(", ")))
 }
 
-pub fn load_tasks(vault: &Vault) -> Vec<Task> {
-    load_tasks_from(vault, &vault.tasks())
+/// Every task in the `tasks` role's folder.
+///
+/// # Errors
+/// Returns [`RoleError`] when the `tasks` role has no usable folder.
+pub fn load_tasks(vault: &Vault) -> Result<Vec<Task>, RoleError> {
+    Ok(load_tasks_from(vault, &vault.tasks()?))
 }
 
 /// Load every task under `dir`, recursing into initiative subfolders so
@@ -634,13 +768,13 @@ mod tests {
     #[test]
     fn load_tasks_leaves_out_kanban_and_underscore_files() {
         let scratch = ScratchDir::new("load_skip");
-        let tasks_dir = scratch.path().join("Tasks");
-        fs::create_dir_all(&tasks_dir).unwrap();
+        roles_tree(scratch.path());
+        let tasks_dir = scratch.path().join(TASKS_FOLDER);
         fs::write(tasks_dir.join("real.md"), TASK_MD).unwrap();
         fs::write(tasks_dir.join("Kanban Board.md"), TASK_MD).unwrap();
         fs::write(tasks_dir.join("_template.md"), TASK_MD).unwrap();
 
-        let tasks = load_tasks(&Vault::new(scratch.path()));
+        let tasks = load_tasks(&Vault::new(scratch.path())).unwrap();
 
         let names: Vec<String> = tasks.iter().map(Task::file_name).collect();
         assert_eq!(names, ["real.md"]);
@@ -991,6 +1125,157 @@ mod tests {
         assert_eq!(names, ["10-19 Home", "40-49 Volunteering"]);
     }
 
+    /// The management area with an Intake, a tasks and a journal folder, a
+    /// registry that gives each its role, and a root-level `Tasks/` that must
+    /// not be read any more.
+    const TASKS_FOLDER: &str = "00-09 System/00 Management/00.02 Tasks";
+
+    fn roles_tree(root: &Path) {
+        for dir in [
+            "00-09 System/00 Management/00.01 Intake/Raw",
+            TASKS_FOLDER,
+            "00-09 System/00 Management/00.03 Journal",
+            "Tasks",
+        ] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        fs::write(
+            root.join(REGISTRY_FILE),
+            r#"{"entries":[
+                {"jd_id":"00.01","label":"Intake","state":"management","role":"intake"},
+                {"jd_id":"00.02","label":"Tasks","state":"management","role":"tasks"},
+                {"jd_id":"00.03","label":"Journal","state":"management","role":"journal"}
+            ]}"#,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn role_dir_resolves_each_role_to_its_marked_id_folder() {
+        let scratch = ScratchDir::new("role_dir");
+        roles_tree(scratch.path());
+        let vault = Vault::new(scratch.path());
+        let management = scratch.path().join("00-09 System/00 Management");
+
+        assert_eq!(
+            vault.role_dir(Role::Intake).unwrap(),
+            management.join("00.01 Intake")
+        );
+        assert_eq!(vault.tasks().unwrap(), management.join("00.02 Tasks"));
+        assert_eq!(
+            vault.daily_note("2026-12-06").unwrap(),
+            management.join("00.03 Journal/2026-12-06.md")
+        );
+        assert_eq!(
+            vault.raw_inbox().unwrap(),
+            management.join("00.01 Intake/Raw")
+        );
+        assert_eq!(
+            vault.triage_patterns_path().unwrap(),
+            management.join("00.01 Intake/triage-patterns.json")
+        );
+    }
+
+    #[test]
+    fn role_dir_reports_a_missing_registry_with_its_path() {
+        let scratch = ScratchDir::new("role_no_registry");
+        roles_tree(scratch.path());
+        fs::remove_file(scratch.path().join(REGISTRY_FILE)).unwrap();
+
+        let err = Vault::new(scratch.path()).tasks().unwrap_err();
+
+        assert!(matches!(err, RoleError::Registry { .. }), "{err}");
+        assert!(err.to_string().contains(REGISTRY_FILE), "{err}");
+    }
+
+    #[test]
+    fn role_dir_reports_an_unassigned_role_instead_of_a_fallback() {
+        let scratch = ScratchDir::new("role_unassigned");
+        roles_tree(scratch.path());
+        fs::write(
+            scratch.path().join(REGISTRY_FILE),
+            r#"{"entries":[{"jd_id":"00.01","label":"Intake","state":"management","role":"intake"}]}"#,
+        )
+        .unwrap();
+
+        let err = Vault::new(scratch.path())
+            .daily_note("2026-12-06")
+            .unwrap_err();
+
+        assert_eq!(
+            err,
+            RoleError::Unassigned {
+                role: Role::Journal,
+                path: scratch.path().join(REGISTRY_FILE)
+            }
+        );
+        assert!(err.to_string().contains("`journal` role"), "{err}");
+    }
+
+    #[test]
+    fn role_dir_reports_a_holder_whose_folder_is_missing() {
+        let scratch = ScratchDir::new("role_folder");
+        roles_tree(scratch.path());
+        fs::remove_dir(scratch.path().join(TASKS_FOLDER)).unwrap();
+
+        let err = Vault::new(scratch.path()).tasks().unwrap_err();
+
+        assert!(
+            matches!(err, RoleError::Folder { role: Role::Tasks, ref id, source: JdError::NotFound(_) } if id == "00.02"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn registry_roles_reject_two_holders_of_one_role() {
+        let two = r#"{"entries":[
+            {"jd_id":"00.02","label":"Tasks","state":"management","role":"tasks"},
+            {"jd_id":"00.04","label":"More tasks","state":"approved","role":"tasks"}
+        ]}"#;
+        let err = parse_roles(two).unwrap_err();
+        assert!(err.contains("`tasks` role is on both"), "{err}");
+    }
+
+    #[test]
+    fn registry_roles_reject_an_id_outside_the_management_area() {
+        let outside = r#"{"entries":[{"jd_id":"41.13","label":"Training","state":"approved","role":"journal"}]}"#;
+        let err = parse_roles(outside).unwrap_err();
+        assert!(err.contains("management JD ID 00-09, not 41.13"), "{err}");
+    }
+
+    #[test]
+    fn registry_roles_reject_an_unknown_role_name() {
+        let unknown = r#"{"entries":[{"jd_id":"00.02","label":"Tasks","state":"management","role":"Tasks"}]}"#;
+        assert!(parse_roles(unknown)
+            .unwrap_err()
+            .contains("unknown role `Tasks`"));
+    }
+
+    #[test]
+    fn registry_roles_count_only_approved_or_management_holders() {
+        let proposed = r#"{"entries":[
+            {"jd_id":"00.02","label":"Tasks","state":"proposed","role":"tasks"},
+            {"jd_id":"00.04","label":"Tasks","state":"approved","role":"tasks"}
+        ]}"#;
+        let holders = parse_roles(proposed).unwrap();
+        assert_eq!(holders.get(&Role::Tasks).map(String::as_str), Some("00.04"));
+    }
+
+    #[test]
+    fn registry_roles_ignore_look_alike_keys_and_accept_crlf() {
+        let text = "{\r\n  \"entries\": [\r\n    {\"jd_id\": \"00.03\", \"label\": \"Journal\",\r\n     \"state\": \"management\", \"roles\": \"journal\", \"role_note\": \"x\"}\r\n  ]\r\n}";
+        assert!(
+            parse_roles(text).unwrap().is_empty(),
+            "`roles` is not `role`"
+        );
+    }
+
+    #[test]
+    fn registry_roles_reject_empty_and_entryless_input() {
+        assert!(parse_roles("").is_err());
+        assert!(parse_roles("{\"other\": []}").is_err());
+    }
+
     #[test]
     fn walk_md_skips_kanban_and_underscore_files_everywhere() {
         let scratch = ScratchDir::new("walk_rule");
@@ -1041,7 +1326,12 @@ pub fn load_feeds(vault: &Vault) -> Vec<Feed> {
     feeds
 }
 
-pub fn load_people(vault: &Vault) -> Vec<Person> {
+/// People from waiting items, task `waiting_for` links and `People/` files.
+///
+/// # Errors
+/// Returns [`RoleError`] when the `tasks` role has no usable folder.
+pub fn load_people(vault: &Vault) -> Result<Vec<Person>, RoleError> {
+    let tasks_dir = vault.tasks()?;
     let mut people: std::collections::HashMap<String, Person> = std::collections::HashMap::new();
 
     for w in load_waiting(vault) {
@@ -1059,7 +1349,6 @@ pub fn load_people(vault: &Vault) -> Vec<Person> {
         entry.waiting_on.push(w.item);
     }
 
-    let tasks_dir = vault.tasks();
     if let Ok(entries) = fs::read_dir(&tasks_dir) {
         for entry in entries.flatten() {
             let path = entry.path();
@@ -1123,7 +1412,7 @@ pub fn load_people(vault: &Vault) -> Vec<Person> {
             .cmp(&a.waiting_on.len())
             .then(a.name.cmp(&b.name))
     });
-    result
+    Ok(result)
 }
 
 fn parse_feed_frontmatter(content: &str) -> (String, String, String) {
@@ -1145,19 +1434,26 @@ pub struct TriagePattern {
     pub last_updated: String,
 }
 
-pub fn load_triage_patterns(vault: &Vault) -> Vec<TriagePattern> {
-    vault
-        .triage_patterns_path()
-        .and_then(|path| fs::read_to_string(path).ok())
+/// The saved triage patterns. A missing file means none saved yet.
+///
+/// # Errors
+/// Returns [`RoleError`] when the `intake` role has no usable folder.
+pub fn load_triage_patterns(vault: &Vault) -> Result<Vec<TriagePattern>, RoleError> {
+    let path = vault.triage_patterns_path()?;
+    Ok(fs::read_to_string(path)
+        .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+        .unwrap_or_default())
 }
 
-pub fn save_triage_patterns(vault: &Vault, patterns: &[TriagePattern]) {
-    let Some(path) = vault.triage_patterns_path() else {
-        return;
-    };
+/// Save the triage patterns into the `intake` folder.
+///
+/// # Errors
+/// Returns [`RoleError`] when the `intake` role has no usable folder.
+pub fn save_triage_patterns(vault: &Vault, patterns: &[TriagePattern]) -> Result<(), RoleError> {
+    let path = vault.triage_patterns_path()?;
     if let Ok(json) = serde_json::to_string_pretty(patterns) {
         fs::write(path, json).ok();
     }
+    Ok(())
 }

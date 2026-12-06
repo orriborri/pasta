@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 import sys
@@ -69,6 +70,65 @@ def yaml_string(value: str) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
+AREA_FOLDER = re.compile(r"^(\d{2})-(\d{2})(?: |$)")
+CATEGORY_FOLDER = re.compile(r"^(\d{2})(?: |$)")
+ID_FOLDER = re.compile(r"^(\d{2}\.\d{2})(?: |$)")
+
+
+def intake_jd_id(vault: Path) -> str:
+    """The JD ID the JDex registry gives the `intake` role (see Vault::role_dir in Rust)."""
+    registry = vault / "jdex-registry.json"
+    try:
+        data = json.loads(registry.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise CaptureError(f"cannot read JDex registry {registry}: {exc}") from exc
+    entries = data.get("entries") if isinstance(data, dict) else None
+    if not isinstance(entries, list):
+        raise CaptureError(f"JDex registry {registry} has no entries array")
+    holders = [
+        e["jd_id"]
+        for e in entries
+        if isinstance(e, dict)
+        and e.get("role") == "intake"
+        and e.get("state") in ("approved", "management")
+    ]
+    if len(holders) != 1:
+        raise CaptureError(
+            f"expected one approved JD ID with the `intake` role in {registry}, found {len(holders)}"
+        )
+    jd_id = holders[0]
+    if not isinstance(jd_id, str) or not re.fullmatch(r"0\d\.\d{2}", jd_id):
+        raise CaptureError(f"the `intake` role must be on a management JD ID 00-09, not {jd_id!r}")
+    return jd_id
+
+
+def jd_folder(vault: Path, jd_id: str) -> Path:
+    """The one folder for an exact NN.NN ID, found through its area and category."""
+    number = int(jd_id[:2])
+    matches = []
+    for area in sorted(p for p in vault.iterdir() if p.is_dir()):
+        area_match = AREA_FOLDER.match(area.name)
+        if not area_match or not int(area_match.group(1)) <= number <= int(area_match.group(2)):
+            continue
+        for category in sorted(p for p in area.iterdir() if p.is_dir()):
+            category_match = CATEGORY_FOLDER.match(category.name)
+            if not category_match or category_match.group(1) != jd_id[:2]:
+                continue
+            matches.extend(
+                p
+                for p in sorted(category.iterdir())
+                if p.is_dir() and (m := ID_FOLDER.match(p.name)) and m.group(1) == jd_id
+            )
+    if len(matches) != 1:
+        raise CaptureError(f"expected one folder for JD ID {jd_id}, found {len(matches)}")
+    return matches[0]
+
+
+def intake_raw_dir(vault: Path) -> Path:
+    """The `Raw` folder inside the `intake` role's folder."""
+    return jd_folder(vault, intake_jd_id(vault)) / "Raw"
+
+
 def capture(
     vault: Path,
     *,
@@ -88,7 +148,7 @@ def capture(
             "capture looks like it may contain a credential; refusing without --allow-sensitive"
         )
 
-    inbox = vault / "0. Inbox" / "Raw"
+    inbox = intake_raw_dir(vault)
     inbox.mkdir(parents=True, exist_ok=True)
 
     now = datetime.now(timezone.utc)

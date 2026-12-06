@@ -29,7 +29,7 @@ Claude / Codex / other agent
           |
           | exact user statement
           v
-0. Inbox/Raw/*.md
+intake Raw/*.md
           |
           | Pasta vault sync
           v
@@ -42,7 +42,7 @@ LLM Wiki maintenance
 vault (wiki root)
 ```
 
-Pasta deliberately indexes only the `0. Inbox/Raw/` subtree of the operational inbox. Generated wiki proposals are grouped by JDex ID and carry `llm_wiki: 1`. `VaultFetcher` excludes these pages from evidence ingestion regardless of their folder.
+Pasta deliberately indexes only the `Raw/` folder of the `intake` role's JD ID. Generated wiki proposals are grouped by JDex ID and carry `llm_wiki: 1`. `VaultFetcher` excludes these pages from evidence ingestion regardless of their folder.
 
 The capture helper rejects obvious credential-like content by default and never silently claims persistence when a write fails.
 
@@ -75,6 +75,9 @@ it to `.llm-wiki/jdex-registry.json` without creating PARA folders. IDs must be
 exact `NN.NN` strings with unique IDs and nonempty labels. For publication an
 entry must explicitly set `state` to `approved` or `management` and
 `publication_enabled` to true. Audit exports do not automatically grant approval.
+An entry may also carry `role`: `intake`, `tasks` or `journal`, naming the one
+management-area (`00–09`) JD ID for captures, tasks and the daily note. Pasta
+reads that field and this wiki ignores it.
 
 Generated proposals live under `.llm-wiki/generated/NN.NN/title.md`. Each patch
 and its Markdown frontmatter must declare the same `jd_id`. The registry hash

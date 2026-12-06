@@ -16,7 +16,10 @@ impl VaultFetcher {
         Self { vault }
     }
 
-    /// Read Tasks/, People/, the raw inbox and the content areas into Records.
+    /// Read the tasks, People/, the raw inbox and the content areas into Records.
+    /// The tasks and the raw inbox are read from the folders of their `JDex`
+    /// roles; a role without a usable folder is logged and its part skipped,
+    /// so the content areas still index.
     ///
     /// # Errors
     /// Returns error if directory reading fails.
@@ -24,13 +27,17 @@ impl VaultFetcher {
         let mut records = Vec::new();
 
         // Tasks
-        let tasks_dir = self.vault.tasks();
-        if tasks_dir.exists() {
-            for path in self.vault.walk_md(&tasks_dir) {
-                if let Some(r) = self.file_to_record(&path, "task") {
-                    records.push(r);
+        match self.vault.tasks() {
+            Ok(tasks_dir) => {
+                if tasks_dir.exists() {
+                    for path in self.vault.walk_md(&tasks_dir) {
+                        if let Some(r) = self.file_to_record(&path, "task") {
+                            records.push(r);
+                        }
+                    }
                 }
             }
+            Err(e) => tracing::warn!("vault tasks skipped: {e}"),
         }
 
         // People
@@ -44,15 +51,18 @@ impl VaultFetcher {
         }
 
         // Raw personal inbox: append-only captures from external agents. It sits
-        // in the Intake, so it is unavailable until the Intake JD ID is approved.
-        if let Some(raw_inbox_dir) = self.vault.raw_inbox() {
-            if raw_inbox_dir.exists() {
-                for path in self.vault.walk_md(&raw_inbox_dir) {
-                    if let Some(r) = self.file_to_record(&path, "raw-inbox") {
-                        records.push(r);
+        // in the intake folder.
+        match self.vault.raw_inbox() {
+            Ok(raw_inbox_dir) => {
+                if raw_inbox_dir.exists() {
+                    for path in self.vault.walk_md(&raw_inbox_dir) {
+                        if let Some(r) = self.file_to_record(&path, "raw-inbox") {
+                            records.push(r);
+                        }
                     }
                 }
             }
+            Err(e) => tracing::warn!("vault raw inbox skipped: {e}"),
         }
 
         // Content areas (every JD area except the management area 00-09).
@@ -137,6 +147,56 @@ mod tests {
         dir
     }
 
+    const MANAGEMENT: &str = "00-09 System/00 Management";
+
+    /// Give the intake (`00.01`), tasks (`00.02`) and journal (`00.03`) roles
+    /// their folders and a registry, as a real `JDex` tree has.
+    fn roles_tree(dir: &Path) {
+        for folder in ["00.01 Intake/Raw", "00.02 Tasks", "00.03 Journal"] {
+            fs::create_dir_all(dir.join(MANAGEMENT).join(folder)).unwrap();
+        }
+        fs::write(
+            dir.join("jdex-registry.json"),
+            r#"{"entries":[
+                {"jd_id":"00.01","label":"Intake","state":"management","role":"intake"},
+                {"jd_id":"00.02","label":"Tasks","state":"management","role":"tasks"},
+                {"jd_id":"00.03","label":"Journal","state":"management","role":"journal"}
+            ]}"#,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn raw_inbox_captures_are_read_from_the_intake_folder() {
+        let dir = temp_vault();
+        roles_tree(&dir);
+        let raw = dir.join(MANAGEMENT).join("00.01 Intake/Raw");
+        fs::write(raw.join("capture.md"), "A captured thought").unwrap();
+
+        let records = VaultFetcher::new(Vault::new(&dir)).fetch().unwrap();
+
+        let captures = records
+            .iter()
+            .filter(|r| r.tags.contains(&"raw-inbox".to_string()))
+            .count();
+        assert_eq!(captures, 1, "the capture must be indexed once: {records:?}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_role_without_a_registry_is_skipped_and_content_still_indexes() {
+        let dir = temp_vault();
+        let area = dir.join("40-49 Volunteering/41 Sea rescue/41.13 Training");
+        fs::create_dir_all(&area).unwrap();
+        fs::write(area.join("session.md"), "A session").unwrap();
+
+        let records = VaultFetcher::new(Vault::new(&dir)).fetch().unwrap();
+
+        let titles: Vec<&str> = records.iter().map(|r| r.title.as_str()).collect();
+        assert_eq!(titles, ["session"]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn generated_pages_are_excluded_inside_jd_areas() {
         let dir = temp_vault();
@@ -166,8 +226,8 @@ mod tests {
     #[test]
     fn kanban_and_underscore_files_are_not_indexed() {
         let dir = temp_vault();
-        let tasks = dir.join("Tasks");
-        fs::create_dir_all(&tasks).unwrap();
+        roles_tree(&dir);
+        let tasks = dir.join(MANAGEMENT).join("00.02 Tasks");
         fs::write(tasks.join("real.md"), "A real task").unwrap();
         fs::write(tasks.join("Kanban Board.md"), "board").unwrap();
         fs::write(tasks.join("_template.md"), "template").unwrap();
@@ -204,10 +264,12 @@ mod tests {
     #[test]
     fn same_basename_in_different_directories_has_distinct_identity() {
         let dir = temp_vault();
-        std::fs::create_dir_all(dir.join("Tasks/A")).unwrap();
-        std::fs::create_dir_all(dir.join("Tasks/B")).unwrap();
-        std::fs::write(dir.join("Tasks/A/Test.md"), "First task").unwrap();
-        std::fs::write(dir.join("Tasks/B/Test.md"), "Second task").unwrap();
+        roles_tree(&dir);
+        let tasks = dir.join(MANAGEMENT).join("00.02 Tasks");
+        std::fs::create_dir_all(tasks.join("A")).unwrap();
+        std::fs::create_dir_all(tasks.join("B")).unwrap();
+        std::fs::write(tasks.join("A/Test.md"), "First task").unwrap();
+        std::fs::write(tasks.join("B/Test.md"), "Second task").unwrap();
         let records = VaultFetcher::new(Vault::new(&dir)).fetch().unwrap();
         assert_eq!(records.len(), 2);
         assert_ne!(records[0].id, records[1].id);

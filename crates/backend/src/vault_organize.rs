@@ -50,18 +50,16 @@ fn daily_candidates(records: &[Record], today: NaiveDate) -> Vec<(String, String
         .collect()
 }
 
-/// Generate the daily activity feed from recent kb-engine records.
+/// Generate the daily activity feed from recent kb-engine records. The note
+/// goes in the `journal` role's folder.
 ///
 /// # Errors
-/// Returns an error if the daily note cannot be written.
+/// Returns an error when the `journal` role has no usable folder, or the daily
+/// note cannot be written.
 pub async fn generate_daily(vault: &Vault) -> Result<()> {
     let today = Local::now().format("%Y-%m-%d").to_string();
     let today_date = Local::now().date_naive();
-    // The daily note lives in the Intake, which has no approved JD ID yet, so
-    // there is nothing to write until it does.
-    let Some(daily_path) = vault.daily_note(&today) else {
-        return Ok(());
-    };
+    let daily_path = vault.daily_note(&today)?;
 
     // Pull the current version of each record from kb-engine's Parquet store.
     let cfg = pasta_common::config::kb_config();
@@ -205,5 +203,23 @@ mod tests {
             vec![("slack".to_string(), "latest version".to_string())],
             "the daily feed must list the record once, with its newest title"
         );
+    }
+
+    #[tokio::test]
+    async fn daily_note_without_a_journal_role_is_a_clear_error() {
+        let dir =
+            std::env::temp_dir().join(format!("pasta-daily-no-journal-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("jdex-registry.json"),
+            r#"{"entries":[{"jd_id":"00.01","label":"Intake","state":"management","role":"intake"}]}"#,
+        )
+        .unwrap();
+
+        let err = generate_daily(&Vault::new(&dir)).await.unwrap_err();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(err.to_string().contains("`journal` role"), "{err}");
     }
 }

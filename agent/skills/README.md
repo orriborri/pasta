@@ -7,7 +7,7 @@ Source of truth for the Pasta agent skills. `agent/install-skills.sh` copies the
 Useful in any session that can reach Pasta.
 
 - `personal-agent` — retrieve prior personal context from Pasta instead of guessing.
-- `raw-inbox-memory` — write durable user statements to the vault's `0. Inbox/Raw/` via `scripts/capture.py`.
+- `raw-inbox-memory` — write durable user statements to the intake folder's `Raw/` via `scripts/capture.py`.
 
 ## Vault (`vault/` → `<vault>/.claude/skills`, linked from `<vault>/.agents/skills`)
 
@@ -31,7 +31,7 @@ Unchanged copies are skipped. Retired global skills (`pasta-vault`, `daily-plan`
 ## Flow
 
 ```text
-user statement → raw-inbox-memory → 0. Inbox/Raw/ → Pasta evidence
+user statement → raw-inbox-memory → intake Raw/ → Pasta evidence
 Pasta evidence → llm-wiki (vault.py) → .llm-wiki/generated/ → curated JDex notes
 personal-agent / daily-plan / weekly-review read Pasta and the vault
 ```

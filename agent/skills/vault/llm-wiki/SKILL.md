@@ -20,7 +20,7 @@ The compiler is `vault.py` in the Pasta repo checkout (`~/code/pasta/llm-wiki/va
 
 - Searching or reading notes: Pasta `search_knowledge`, or read the files directly. Never `vault.py`.
 - Creating or editing an ordinary note: write the file (or use the Obsidian CLI). Never `vault.py`.
-- Saving a new personal statement: the `raw-inbox-memory` skill writes it to `0. Inbox/Raw/`. Never write it into the wiki.
+- Saving a new personal statement: the `raw-inbox-memory` skill writes it to the intake folder's `Raw/`. Never write it into the wiki.
 - Wiki upkeep: `vault.py`, following the cycle below.
 
 ## Wiki upkeep cycle

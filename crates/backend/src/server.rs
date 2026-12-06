@@ -97,11 +97,20 @@ pub async fn build_state_snapshot(state: &AppState) -> Event {
     drop(sched);
 
     let vault = pasta_common::vault::Vault::from_config();
+    // A role without a folder leaves its list empty here; the error is logged.
+    let tasks = vault::load_tasks(&vault).unwrap_or_else(|e| {
+        tracing::warn!("tasks not loaded: {e}");
+        Vec::new()
+    });
+    let people = vault::load_people(&vault).unwrap_or_else(|e| {
+        tracing::warn!("people not loaded: {e}");
+        Vec::new()
+    });
     Event::State {
         native_schedules,
-        tasks: vault::load_tasks(&vault),
+        tasks,
         feeds: vault::load_feeds(&vault),
-        people: vault::load_people(&vault),
+        people,
     }
 }
 
