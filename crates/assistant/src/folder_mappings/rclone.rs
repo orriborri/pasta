@@ -1,6 +1,10 @@
 //! Narrow rclone adapter: one read-only folder listing per scan, time-limited.
 use anyhow::{bail, Context, Result};
-use std::{path::PathBuf, process::Stdio, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
 
 /// Long enough for a deep recursive listing of a cloud drive, short enough that
 /// a hung remote cannot hold the operator's scan forever.
@@ -22,6 +26,11 @@ impl Rclone {
     #[must_use]
     pub const fn new(executable: PathBuf) -> Self {
         Self { executable }
+    }
+    /// The rclone binary this adapter runs; migration plans name the same one.
+    #[must_use]
+    pub fn program(&self) -> &Path {
+        &self.executable
     }
     /// Run `rclone lsjson --dirs-only -R NAME:` and return the raw stdout bytes.
     /// # Errors

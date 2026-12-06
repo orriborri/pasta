@@ -349,3 +349,449 @@ async fn remote_names_that_look_like_flags_never_reach_rclone() {
         );
     }
 }
+
+/// A NAS root with the given JD folders created under the vault layout
+/// (`NN-NN Area/NN Category/NN.NN Label`).
+fn nas_with(fixture: &Fixture, folders: &[&str]) -> PathBuf {
+    let root = fixture.root.path().join("nas");
+    for folder in folders {
+        std::fs::create_dir_all(root.join(folder)).unwrap();
+    }
+    root
+}
+
+const JD_PHOTOS: &str = "40-49 Media/42 Photos/42.01 Photos";
+const JD_TRIPS: &str = "40-49 Media/41 Travel/41.16 Trips";
+
+fn approved(
+    store: &mut Store,
+    fixture: &Fixture,
+    key: &str,
+    path: &str,
+    jd: &str,
+) -> FolderMapping {
+    let preview = store
+        .preview_folder_mapping(&fixture.registry, &request(key, path, Some(jd)))
+        .unwrap();
+    store
+        .approve_folder_mapping(&preview.id, &preview.digest)
+        .unwrap()
+}
+
+fn rclone_program() -> Rclone {
+    Rclone::new(PathBuf::from("rclone"))
+}
+
+#[tokio::test]
+async fn plan_prints_a_copy_and_a_check_for_each_approved_mapping() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    store
+        .scan_folders("nas", &fixture.tree_rclone())
+        .await
+        .unwrap();
+    let nas = nas_with(&fixture, &[JD_PHOTOS]);
+    let mapping = approved(&mut store, &fixture, "photos", "Photos", "42.01");
+    let target = nas.join(JD_PHOTOS).join("Photos");
+    let script = store
+        .folder_migration_plan(&nas, &[], &rclone_program())
+        .unwrap();
+    let copy = format!(
+        "rclone copy nas:Photos '{}' --drive-export-formats docx,xlsx,pptx --ignore-existing",
+        target.display()
+    );
+    let check = format!(
+        "rclone check nas:Photos '{}' --one-way --drive-export-formats docx,xlsx,pptx --log-file \"$LOG_DIR/{}.check.log\"",
+        target.display(),
+        mapping.id
+    );
+    assert!(script.lines().any(|line| line == copy), "{script}");
+    assert!(script.lines().any(|line| line == check), "{script}");
+    assert_eq!(script.matches("rclone copy").count(), 1);
+    assert_eq!(script.matches("rclone check").count(), 1);
+}
+
+#[tokio::test]
+async fn plan_adds_download_to_checks_of_drive_remotes() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    store
+        .scan_folders("nas", &fixture.tree_rclone())
+        .await
+        .unwrap();
+    let nas = nas_with(&fixture, &[JD_PHOTOS]);
+    approved(&mut store, &fixture, "photos", "Photos", "42.01");
+    let script = store
+        .folder_migration_plan(&nas, &["nas".to_string()], &rclone_program())
+        .unwrap();
+    assert!(
+        script
+            .lines()
+            .any(|line| line.starts_with("rclone check nas:Photos")
+                && line.contains(" --one-way --download ")),
+        "{script}"
+    );
+}
+
+#[tokio::test]
+async fn plan_never_emits_move_sync_delete_or_purge() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    store
+        .scan_folders("nas", &fixture.tree_rclone())
+        .await
+        .unwrap();
+    let nas = nas_with(&fixture, &[JD_PHOTOS, JD_TRIPS]);
+    approved(&mut store, &fixture, "photos", "Photos", "42.01");
+    approved(&mut store, &fixture, "trips", "Photos/2019/Trips", "41.16");
+    let script = store
+        .folder_migration_plan(&nas, &["nas".to_string()], &rclone_program())
+        .unwrap();
+    for word in script.split_whitespace() {
+        let word = word.trim_matches('\'');
+        assert!(
+            !matches!(
+                word,
+                "move" | "moveto" | "sync" | "delete" | "deletefile" | "purge"
+            ) && !word.starts_with("--delete")
+                && word != "--purge",
+            "forbidden word {word:?} in plan:\n{script}"
+        );
+    }
+    assert!(script
+        .lines()
+        .filter(|l| l.starts_with("rclone"))
+        .all(|l| { l.starts_with("rclone copy ") || l.starts_with("rclone check ") }));
+}
+
+#[tokio::test]
+async fn plan_refuses_a_mapping_whose_jd_folder_is_missing() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    store
+        .scan_folders("nas", &fixture.tree_rclone())
+        .await
+        .unwrap();
+    let nas = nas_with(&fixture, &[]);
+    approved(&mut store, &fixture, "photos", "Photos", "42.01");
+    let error = store
+        .folder_migration_plan(&nas, &[], &rclone_program())
+        .unwrap_err();
+    let text = format!("{error:#}");
+    assert!(text.contains("42.01") && text.contains("create"), "{text}");
+}
+
+#[tokio::test]
+async fn plan_refuses_a_target_that_is_a_file_not_a_folder() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    store
+        .scan_folders("nas", &fixture.tree_rclone())
+        .await
+        .unwrap();
+    let nas = nas_with(&fixture, &[JD_PHOTOS]);
+    std::fs::write(nas.join(JD_PHOTOS).join("Photos"), b"not a folder").unwrap();
+    approved(&mut store, &fixture, "photos", "Photos", "42.01");
+    let error = store
+        .folder_migration_plan(&nas, &[], &rclone_program())
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("not a folder"), "{error:#}");
+}
+
+#[tokio::test]
+async fn plan_refuses_two_mappings_that_would_copy_into_the_same_folder() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    // Two different cloud folders that share a name, both mapped to one JD ID.
+    let rclone = fixture.fake_rclone(
+        r#"import json
+print(json.dumps([{"Path":"A","IsDir":True},{"Path":"A/Trips","IsDir":True},
+  {"Path":"B","IsDir":True},{"Path":"B/Trips","IsDir":True}]))
+"#,
+    );
+    store.scan_folders("nas", &rclone).await.unwrap();
+    let nas = nas_with(&fixture, &[JD_TRIPS]);
+    approved(&mut store, &fixture, "a-trips", "A/Trips", "41.16");
+    approved(&mut store, &fixture, "b-trips", "B/Trips", "41.16");
+    let error = store
+        .folder_migration_plan(&nas, &[], &rclone_program())
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("same folder"), "{error:#}");
+}
+
+#[tokio::test]
+async fn plan_excludes_a_nested_approved_mapping_from_its_parent_copy() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    store
+        .scan_folders("nas", &fixture.tree_rclone())
+        .await
+        .unwrap();
+    let nas = nas_with(&fixture, &[JD_PHOTOS, JD_TRIPS]);
+    let parent = approved(&mut store, &fixture, "photos", "Photos", "42.01");
+    let child = approved(&mut store, &fixture, "trips", "Photos/2019/Trips", "41.16");
+    let script = store
+        .folder_migration_plan(&nas, &[], &rclone_program())
+        .unwrap();
+    let parent_copy = format!(
+        "rclone copy nas:Photos '{}' --exclude '/2019/Trips/**' --drive-export-formats docx,xlsx,pptx --ignore-existing",
+        nas.join(JD_PHOTOS).join("Photos").display()
+    );
+    let child_copy = format!(
+        "rclone copy nas:Photos/2019/Trips '{}' --drive-export-formats docx,xlsx,pptx --ignore-existing",
+        nas.join(JD_TRIPS).join("Trips").display()
+    );
+    assert!(script.lines().any(|l| l == parent_copy), "{script}");
+    assert!(script.lines().any(|l| l == child_copy), "{script}");
+    assert!(script.contains(&parent.id) && script.contains(&child.id));
+}
+
+#[tokio::test]
+async fn plan_refuses_paths_that_are_not_exactly_in_the_latest_scan() {
+    let variants = ["photos", "Cafe\u{301}", "caf\u{e9}"];
+    for variant in variants {
+        let fixture = Fixture::new();
+        let mut store = fixture.store();
+        let rclone = fixture.fake_rclone(
+            r#"import json
+print(json.dumps([{"Path":"Café","IsDir":True},{"Path":"Work","IsDir":True}]))
+"#,
+        );
+        store.scan_folders("nas", &rclone).await.unwrap();
+        let nas = nas_with(&fixture, &["40-49 Media/42 Photos/42.01 Photos"]);
+        let preview = store
+            .preview_folder_mapping(&fixture.registry, &request("m", variant, Some("42.01")))
+            .unwrap();
+        store
+            .approve_folder_mapping(&preview.id, &preview.digest)
+            .unwrap();
+        let error = store
+            .folder_migration_plan(&nas, &[], &rclone_program())
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("not in the latest scan"),
+            "{variant:?}: {error:#}"
+        );
+    }
+    // The exact spelling from the scan is accepted.
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let rclone = fixture.fake_rclone(
+        r#"import json
+print(json.dumps([{"Path":"Café","IsDir":True}]))
+"#,
+    );
+    store.scan_folders("nas", &rclone).await.unwrap();
+    let nas = nas_with(&fixture, &["40-49 Media/42 Photos/42.01 Photos"]);
+    approved(&mut store, &fixture, "exact", "Caf\u{e9}", "42.01");
+    assert!(store
+        .folder_migration_plan(&nas, &[], &rclone_program())
+        .is_ok());
+}
+
+#[test]
+fn plan_refuses_a_mapping_when_no_scan_exists() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let nas = nas_with(&fixture, &[JD_PHOTOS]);
+    approved(&mut store, &fixture, "photos", "Photos", "42.01");
+    let error = store
+        .folder_migration_plan(&nas, &[], &rclone_program())
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("not in the latest scan"),
+        "{error:#}"
+    );
+}
+
+#[tokio::test]
+async fn verify_records_verified_and_failed_events_from_rclone_check_logs() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    store
+        .scan_folders("nas", &fixture.tree_rclone())
+        .await
+        .unwrap();
+    let mapping = approved(&mut store, &fixture, "photos", "Photos", "42.01");
+    let write = |name: &str, text: &str| {
+        let path = fixture.root.path().join(name);
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    let pass = write(
+        "pass.log",
+        "2026/12/06 10:00:00 NOTICE: Photos: 3 matching files\n2026/12/06 10:00:00 NOTICE: Photos: 0 differences found\n",
+    );
+    let outcome = store.verify_folder_mapping(&mapping.id, &pass).unwrap();
+    assert_eq!(outcome.event, "verified");
+    let missing = write(
+        "missing.log",
+        "2026/12/06 10:01:00 ERROR : Photos/a.pdf: File not in NAS\n2026/12/06 10:01:00 NOTICE: Photos: 1 differences found\n",
+    );
+    let outcome = store.verify_folder_mapping(&mapping.id, &missing).unwrap();
+    assert_eq!(outcome.event, "failed");
+    assert!(
+        outcome.reason.contains("File not in NAS"),
+        "{}",
+        outcome.reason
+    );
+    let differ = write(
+        "differ.log",
+        "2026/12/06 10:02:00 NOTICE: Photos: 2 differences found\r\n",
+    );
+    let outcome = store.verify_folder_mapping(&mapping.id, &differ).unwrap();
+    assert_eq!(outcome.event, "failed");
+    let empty = write("empty.log", "");
+    let outcome = store.verify_folder_mapping(&mapping.id, &empty).unwrap();
+    assert_eq!(outcome.event, "failed");
+    assert!(
+        outcome.reason.contains("no check summary"),
+        "{}",
+        outcome.reason
+    );
+    let events: Vec<_> = store
+        .folder_events()
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.mapping_id.as_deref() == Some(mapping.id.as_str()))
+        .map(|event| event.event)
+        .collect();
+    assert_eq!(
+        events,
+        ["preview", "approved", "verified", "failed", "failed", "failed"]
+    );
+}
+
+#[test]
+fn verify_refuses_unapproved_mappings_and_unreadable_logs_record_nothing() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let preview = store
+        .preview_folder_mapping(
+            &fixture.registry,
+            &request("preview", "Photos", Some("42.01")),
+        )
+        .unwrap();
+    let log = fixture.root.path().join("pass.log");
+    std::fs::write(&log, "NOTICE: Photos: 0 differences found\n").unwrap();
+    assert!(store.verify_folder_mapping(&preview.id, &log).is_err());
+    let approved = store
+        .approve_folder_mapping(&preview.id, &preview.digest)
+        .unwrap();
+    assert!(store
+        .verify_folder_mapping(&approved.id, &fixture.root.path().join("absent.log"))
+        .is_err());
+    let events: Vec<_> = store
+        .folder_events()
+        .unwrap()
+        .into_iter()
+        .map(|event| event.event)
+        .collect();
+    assert_eq!(events, ["preview", "approved"]);
+}
+
+#[tokio::test]
+async fn plan_script_passes_hostile_folder_names_to_rclone_as_literal_words() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let nasty = "it's $(touch pwned) `touch pwned` -x [a]*?{b} \\ \"q\"";
+    let lsjson = fixture.fake_rclone(&format!(
+        "import json\nprint(json.dumps([{{\"Path\":\"Photos\",\"IsDir\":True}},{{\"Path\":{path:?},\"IsDir\":True}},{{\"Path\":\"Photos/x/z\",\"IsDir\":True}}]))\n",
+        path = format!("Photos/{nasty}")
+    ));
+    store.scan_folders("nas", &lsjson).await.unwrap();
+    let nas = nas_with(&fixture, &[JD_PHOTOS, JD_TRIPS]);
+    approved(&mut store, &fixture, "photos", "Photos", "42.01");
+    let child = approved(
+        &mut store,
+        &fixture,
+        "nasty",
+        &format!("Photos/{nasty}"),
+        "41.16",
+    );
+    // A recording rclone: each call appends its arguments as one JSON line.
+    let calls = fixture.root.path().join("calls.jsonl");
+    let recorder = fixture.fake_rclone(&format!(
+        "import json,sys\nwith open({:?},'a') as f: f.write(json.dumps(sys.argv[1:])+'\\n')\n",
+        calls.display().to_string()
+    ));
+    let script = store.folder_migration_plan(&nas, &[], &recorder).unwrap();
+    let work = fixture.root.path().join("work");
+    std::fs::create_dir(&work).unwrap();
+    let status = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(&script)
+        .current_dir(&work)
+        .status()
+        .unwrap();
+    assert!(status.success(), "{script}");
+    assert!(!work.join("pwned").exists(), "{script}");
+    let calls: Vec<Vec<String>> = std::fs::read_to_string(&calls)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let parent_copy = calls
+        .iter()
+        .find(|call| call[0] == "copy" && call[1] == "nas:Photos")
+        .unwrap();
+    // Anchored to the copy's root and glob-escaped, so only the nested folder is skipped.
+    let pattern = "/it's $(touch pwned) `touch pwned` -x \\[a\\]\\*\\?\\{b\\} \\\\ \"q\"/**";
+    assert!(
+        parent_copy
+            .windows(2)
+            .any(|pair| pair[0] == "--exclude" && pair[1] == pattern),
+        "{parent_copy:?}"
+    );
+    let child_copy = calls
+        .iter()
+        .find(|call| call[0] == "copy" && call[1] != "nas:Photos")
+        .unwrap();
+    assert_eq!(child_copy[1], format!("nas:{}", child.plan.request.path));
+    assert_eq!(
+        child_copy[2],
+        nas.join(JD_TRIPS).join(nasty).to_str().unwrap()
+    );
+    assert_eq!(calls.len(), 4);
+}
+
+#[tokio::test]
+async fn plan_starts_each_check_from_an_empty_log() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    store
+        .scan_folders("nas", &fixture.tree_rclone())
+        .await
+        .unwrap();
+    let nas = nas_with(&fixture, &[JD_PHOTOS]);
+    let mapping = approved(&mut store, &fixture, "photos", "Photos", "42.01");
+    let script = store
+        .folder_migration_plan(&nas, &[], &rclone_program())
+        .unwrap();
+    let truncate = format!(": > \"$LOG_DIR/{}.check.log\"", mapping.id);
+    let lines: Vec<&str> = script.lines().collect();
+    let at = lines.iter().position(|line| *line == truncate).unwrap();
+    assert!(lines[at + 1].starts_with("rclone check "), "{script}");
+}
+
+#[tokio::test]
+async fn verify_fails_a_check_that_could_not_compare_hashes() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    store
+        .scan_folders("nas", &fixture.tree_rclone())
+        .await
+        .unwrap();
+    let mapping = approved(&mut store, &fixture, "photos", "Photos", "42.01");
+    let log = fixture.root.path().join("nohash.log");
+    std::fs::write(
+        &log,
+        "2026/12/06 10:00:00 NOTICE: Local file system at /nas: 0 differences found\n\
+         2026/12/06 10:00:00 NOTICE: Local file system at /nas: 2 hashes could not be checked\n\
+         2026/12/06 10:00:00 NOTICE: Local file system at /nas: 5 matching files\n",
+    )
+    .unwrap();
+    let outcome = store.verify_folder_mapping(&mapping.id, &log).unwrap();
+    assert_eq!(outcome.event, "failed");
+    assert!(outcome.reason.contains("--download"), "{}", outcome.reason);
+}

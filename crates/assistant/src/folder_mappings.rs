@@ -9,7 +9,9 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, path::Path};
 
+mod migration;
 mod rclone;
+pub use migration::FolderVerification;
 pub use rclone::Rclone;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -72,6 +74,7 @@ pub struct FolderEvent {
     pub scan_id: Option<i64>,
     pub event: String,
     pub occurred_at: String,
+    pub detail: String,
 }
 
 impl Store {
@@ -348,7 +351,7 @@ impl Store {
             return Ok(vec![]);
         }
         let mut query = self.0.prepare(
-            "SELECT mapping_id,scan_id,event,occurred_at FROM folder_events ORDER BY id",
+            "SELECT mapping_id,scan_id,event,occurred_at,detail FROM folder_events ORDER BY id",
         )?;
         let events = query
             .query_map([], |row| {
@@ -357,6 +360,7 @@ impl Store {
                     scan_id: row.get(1)?,
                     event: row.get(2)?,
                     occurred_at: row.get(3)?,
+                    detail: row.get(4)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
