@@ -259,13 +259,14 @@ pub fn insert_approved_entry(bytes: &[u8], jd_id: &str, label: &str) -> Result<V
         .last()
         .context("JDex registry entries array is empty; add the first entry by hand")?;
     let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
-    let multi_line = text[last_start..last_end].contains('\n');
-    let indent = line_indent(text, last_start);
-    let entry = render_entry(jd_id, label, multi_line, indent, newline)?;
-    let mut out = String::with_capacity(text.len() + entry.len() + newline.len() + 1);
+    let last = &text[last_start..last_end];
+    // The whitespace before the last entry, after its `,` or the `[`, is reused before the new one.
+    let gap = &text[text[..last_start].trim_end().len()..last_start];
+    let entry = render_entry(jd_id, label, last, line_indent(text, last_start), newline)?;
+    let mut out = String::with_capacity(text.len() + entry.len() + gap.len() + 1);
     out.push_str(&text[..last_end]);
     out.push(',');
-    out.push_str(newline);
+    out.push_str(gap);
     out.push_str(&entry);
     out.push_str(&text[last_end..]);
 
@@ -281,25 +282,27 @@ pub fn insert_approved_entry(bytes: &[u8], jd_id: &str, label: &str) -> Result<V
     Ok(out.into_bytes())
 }
 
+/// The new entry in the layout of `last`, the current last entry: one line, or one
+/// key per line indented like `last`'s first key and closed at `indent`.
 fn render_entry(
     jd_id: &str,
     label: &str,
-    multi_line: bool,
+    last: &str,
     indent: &str,
     newline: &str,
 ) -> Result<String> {
     let jd_json = serde_json::to_string(jd_id)?;
     let label_json = serde_json::to_string(label)?;
-    Ok(if multi_line {
-        let inner = format!("{indent}  ");
-        format!(
-            "{indent}{{{newline}{inner}\"jd_id\": {jd_json},{newline}{inner}\"label\": {label_json},{newline}{inner}\"state\": \"approved\"{newline}{indent}}}"
-        )
-    } else {
-        format!(
-            "{indent}{{\"jd_id\": {jd_json}, \"label\": {label_json}, \"state\": \"approved\"}}"
-        )
-    })
+    let Some(line_end) = last.find('\n') else {
+        return Ok(format!(
+            "{{\"jd_id\": {jd_json}, \"label\": {label_json}, \"state\": \"approved\"}}"
+        ));
+    };
+    let rest = &last[line_end + 1..];
+    let inner = &rest[..rest.len() - rest.trim_start_matches([' ', '\t']).len()];
+    Ok(format!(
+        "{{{newline}{inner}\"jd_id\": {jd_json},{newline}{inner}\"label\": {label_json},{newline}{inner}\"state\": \"approved\"{newline}{indent}}}"
+    ))
 }
 
 /// Byte positions of the `[` and `]` of the top-level `"entries"` array. The file must
@@ -415,6 +418,9 @@ fn line_indent(text: &str, pos: usize) -> &str {
 }
 
 fn write_with_backup(registry: &Path, previous: &[u8], updated: &[u8]) -> Result<()> {
+    // Write next to the real file, so a symlinked registry path stays a symlink.
+    let registry = std::fs::canonicalize(registry)?;
+    let permissions = std::fs::metadata(&registry)?.permissions();
     let name = registry
         .file_name()
         .context("JDex registry path has no file name")?
@@ -422,25 +428,33 @@ fn write_with_backup(registry: &Path, previous: &[u8], updated: &[u8]) -> Result
         .into_owned();
     let backup = registry.with_file_name(format!("{name}.{}.bak", &hash(previous)[..12]));
     if !backup.exists() {
-        write_atomically(&backup, previous)?;
+        write_atomically(&backup, previous, &permissions)?;
     }
-    write_atomically(registry, updated)
+    write_atomically(&registry, updated, &permissions)
 }
 
-/// Write to a temporary sibling, then rename over the target so readers never see a partial file.
-fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
+/// Write to a temporary sibling with the given permissions, flush it, then rename over
+/// the target so readers never see a partial file.
+fn write_atomically(path: &Path, bytes: &[u8], permissions: &std::fs::Permissions) -> Result<()> {
+    use std::io::Write;
     let name = path
         .file_name()
         .context("path has no file name")?
         .to_string_lossy()
         .into_owned();
     let temp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
-    std::fs::write(&temp, bytes)?;
-    if let Err(error) = std::fs::rename(&temp, path) {
+    let result = (|| -> Result<()> {
+        let mut file = std::fs::File::create(&temp)?;
+        file.set_permissions(permissions.clone())?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&temp, path)?;
+        Ok(())
+    })();
+    if result.is_err() {
         let _ = std::fs::remove_file(&temp);
-        return Err(error.into());
     }
-    Ok(())
+    result
 }
 
 fn normalize_request(request: &JdProposalRequest) -> Result<JdProposalRequest> {

@@ -370,3 +370,48 @@ fn insertion_refuses_malformed_registries_and_used_ids() {
     let out = insert_approved_entry(SINGLE_LINE_BEFORE.as_bytes(), "41.16", "Pilot").unwrap();
     assert_eq!(out, SINGLE_LINE_AFTER.as_bytes());
 }
+
+#[test]
+fn insertion_follows_tab_indents_and_compact_layouts() {
+    let tabs = "{\n\t\"entries\": [\n\t\t{\n\t\t\t\"jd_id\": \"41.13\",\n\t\t\t\"label\": \"Training\",\n\t\t\t\"state\": \"approved\"\n\t\t}\n\t]\n}\n";
+    let out = insert_approved_entry(tabs.as_bytes(), "41.16", "Pilot").unwrap();
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "{\n\t\"entries\": [\n\t\t{\n\t\t\t\"jd_id\": \"41.13\",\n\t\t\t\"label\": \"Training\",\n\t\t\t\"state\": \"approved\"\n\t\t},\n\t\t{\n\t\t\t\"jd_id\": \"41.16\",\n\t\t\t\"label\": \"Pilot\",\n\t\t\t\"state\": \"approved\"\n\t\t}\n\t]\n}\n"
+    );
+    let compact = r#"{"entries":[{"jd_id":"41.13","label":"Training","state":"approved"}]}"#;
+    let out = insert_approved_entry(compact.as_bytes(), "41.16", "Pilöt").unwrap();
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        r#"{"entries":[{"jd_id":"41.13","label":"Training","state":"approved"},{"jd_id": "41.16", "label": "Pilöt", "state": "approved"}]}"#
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn approval_through_a_symlink_updates_the_real_registry_and_keeps_its_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new(SINGLE_LINE_BEFORE);
+    let real = fixture.root.path().join("real-registry.json");
+    std::fs::rename(&fixture.registry, &real).unwrap();
+    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::os::unix::fs::symlink(&real, &fixture.registry).unwrap();
+    let mut store = fixture.store();
+    let proposal = store
+        .propose_jd_id(&fixture.registry, &request("l1", "41.16", "Pilot"))
+        .unwrap();
+    store
+        .approve_jd_proposal(&proposal.id, &proposal.digest, &fixture.registry)
+        .unwrap();
+    assert!(std::fs::symlink_metadata(&fixture.registry)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(std::fs::read_to_string(&real).unwrap(), SINGLE_LINE_AFTER);
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&real), 0o600);
+    let backups = fixture.backups();
+    assert_eq!(backups.len(), 1);
+    assert!(backups[0].0.starts_with("real-registry.json."));
+    assert_eq!(mode(&fixture.root.path().join(&backups[0].0)), 0o600);
+}
