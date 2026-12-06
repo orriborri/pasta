@@ -2854,6 +2854,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "kb-core",
+ "pasta-common",
  "regex",
  "tracing",
 ]
