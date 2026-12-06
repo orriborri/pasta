@@ -1,3 +1,4 @@
+use crate::fetcher::{FetchFuture, Fetcher};
 use anyhow::Result;
 use chrono::{DateTime, TimeZone, Utc};
 use kb_core::{Kind, Record, Source, SyncState};
@@ -39,7 +40,7 @@ impl SlackFetcher {
     ///
     /// # Errors
     /// Returns error if Slack API is unreachable.
-    pub async fn fetch(&self, state: &SyncState) -> Result<Vec<Record>> {
+    pub async fn read_records(&self, state: &SyncState) -> Result<Vec<Record>> {
         let mut records = Vec::new();
         let fallback_oldest = oldest_ts(self.lookback_days);
 
@@ -353,4 +354,10 @@ struct SlackMsg {
     ts: Option<String>,
     author: String,
     text: String,
+}
+
+impl Fetcher for SlackFetcher {
+    fn fetch<'a>(&'a self, state: &'a SyncState) -> FetchFuture<'a> {
+        Box::pin(self.read_records(state))
+    }
 }

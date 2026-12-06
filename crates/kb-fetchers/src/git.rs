@@ -19,7 +19,7 @@ impl GitFetcher {
     ///
     /// # Errors
     /// Returns error if git log parsing fails.
-    pub fn fetch(&self, state: &SyncState) -> Result<Vec<Record>> {
+    pub fn read_records(&self, state: &SyncState) -> Result<Vec<Record>> {
         let since = state
             .cursor("git_forward")
             .unwrap_or_else(|| "1 week ago".to_string());
@@ -78,7 +78,7 @@ impl GitFetcher {
 
 impl Fetcher for GitFetcher {
     fn fetch<'a>(&'a self, state: &'a SyncState) -> FetchFuture<'a> {
-        ready_fetch(Self::fetch(self, state))
+        ready_fetch(self.read_records(state))
     }
 }
 

@@ -190,12 +190,11 @@ fn completed_set_merge_behavior() {
 
 #[test]
 fn fetch_cycle_includes_vault_source() {
-    let root = workspace_root();
-    let fetch_cycle_content = std::fs::read_to_string(format!("{}/src/fetch_cycle.rs", root))
-        .expect("Could not read fetch_cycle.rs");
+    // The fetch cycle reads its source names from the registry, so ask the registry.
+    pasta_common::test_util::use_temp_config();
 
     assert!(
-        fetch_cycle_content.contains("\"vault\""),
+        kb_sync::scheduled_sources().contains(&"vault"),
         "fetch cycle must include the vault source so vault-backed search is not stale"
     );
 }

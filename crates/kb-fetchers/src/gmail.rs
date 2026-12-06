@@ -1,5 +1,6 @@
 //! Read-only Gmail ingestion. Each canonical full-message snapshot is retained
 //! independently; snippets are never substituted for original message bodies.
+use crate::fetcher::{ready_fetch, FetchFuture, Fetcher};
 use anyhow::{bail, Context, Result};
 use base64::{
     engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD},
@@ -114,7 +115,7 @@ impl GmailFetcher {
     /// # Errors
     /// Returns an error for missing account, failed commands, malformed responses,
     /// repeated pagination tokens, invalid source dates, or mismatched identities.
-    pub async fn fetch(&self, state: &SyncState) -> Result<Vec<Record>> {
+    pub async fn read_records(&self, state: &SyncState) -> Result<Vec<Record>> {
         let account = self.account()?;
         let key = cursor_key(&account);
         let upper = Utc::now();
@@ -474,6 +475,21 @@ struct ApiMessage {
     payload: Value,
     #[serde(default)]
     label_ids: Vec<String>,
+}
+
+impl Fetcher for GmailFetcher {
+    fn fetch<'a>(&'a self, state: &'a SyncState) -> FetchFuture<'a> {
+        Box::pin(self.read_records(state))
+    }
+}
+
+/// Replays the retained Gmail originals with no provider calls.
+pub struct GmailReplay;
+
+impl Fetcher for GmailReplay {
+    fn fetch<'a>(&'a self, _state: &'a SyncState) -> FetchFuture<'a> {
+        ready_fetch(GmailFetcher::new().retained_records())
+    }
 }
 
 #[cfg(test)]

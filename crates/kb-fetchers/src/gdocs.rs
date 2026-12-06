@@ -1,3 +1,4 @@
+use crate::fetcher::{FetchFuture, Fetcher};
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use kb_core::{Kind, Record, Source, SyncState};
@@ -32,7 +33,7 @@ impl GdocsFetcher {
     ///
     /// # Errors
     /// Returns an error if the `gog drive ls` invocation cannot be spawned.
-    pub async fn fetch(&self, state: &SyncState) -> Result<Vec<Record>> {
+    pub async fn read_records(&self, state: &SyncState) -> Result<Vec<Record>> {
         let since = state.cursor("gdocs_forward").unwrap_or_else(|| {
             (Utc::now() - chrono::Duration::days(self.lookback_days)).to_rfc3339()
         });
@@ -207,4 +208,10 @@ struct Owner {
     display_name: Option<String>,
     #[serde(rename = "emailAddress")]
     email_address: Option<String>,
+}
+
+impl Fetcher for GdocsFetcher {
+    fn fetch<'a>(&'a self, state: &'a SyncState) -> FetchFuture<'a> {
+        Box::pin(self.read_records(state))
+    }
 }

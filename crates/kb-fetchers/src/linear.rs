@@ -1,3 +1,4 @@
+use crate::fetcher::{FetchFuture, Fetcher};
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use kb_core::{Kind, Record, Source, SyncState};
@@ -38,7 +39,7 @@ impl LinearFetcher {
     ///
     /// # Errors
     /// Returns error if the linear-api binary fails.
-    pub async fn fetch(&self, _state: &SyncState) -> Result<Vec<Record>> {
+    pub async fn read_records(&self, _state: &SyncState) -> Result<Vec<Record>> {
         let issues = self.fetch_issues().await;
         info!(count = issues.len(), "linear issues fetched");
 
@@ -162,6 +163,12 @@ struct Comment {
 #[derive(Deserialize)]
 struct CommentUser {
     name: String,
+}
+
+impl Fetcher for LinearFetcher {
+    fn fetch<'a>(&'a self, state: &'a SyncState) -> FetchFuture<'a> {
+        Box::pin(self.read_records(state))
+    }
 }
 
 #[cfg(test)]

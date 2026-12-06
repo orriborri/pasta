@@ -9,12 +9,12 @@ use crate::util::log;
 /// index into search stores, and generate the daily note. Called by both the
 /// scheduler and the ForceFetch command.
 pub async fn run(event_tx: Option<EventTx>, embedder: Arc<Embedder>) {
-    let sources = &["gmail", "linear", "gitlab", "calendar", "slack", "vault"];
+    let sources = kb_sync::scheduled_sources();
 
     // Fetch records using kb-fetchers (single pass) with timeout
     let outcome = match tokio::time::timeout(
         tokio::time::Duration::from_secs(300),
-        kb_sync::fetch_outcome(sources),
+        kb_sync::fetch_outcome(&sources),
     )
     .await
     {

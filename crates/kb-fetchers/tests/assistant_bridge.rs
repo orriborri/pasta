@@ -1,11 +1,13 @@
-use kb_fetchers::assistant::fetch;
+use kb_fetchers::assistant::AssistantFetcher;
 use pasta_assistant::Store;
 
 #[test]
 fn restart_preserves_original_versions_and_collision_free_logical_identity() {
     let path = std::env::temp_dir().join(format!("assistant-bridge-{}.sqlite", std::process::id()));
     let _ = std::fs::remove_file(&path);
-    assert!(fetch(&path).is_err());
+    assert!(AssistantFetcher::new(Some(path.clone()))
+        .read_records()
+        .is_err());
     assert!(!path.exists());
     let store = Store::open(&path).unwrap();
     let first = store
@@ -23,7 +25,9 @@ fn restart_preserves_original_versions_and_collision_free_logical_identity() {
     store.capture("a:b", "c", "Boundary one").unwrap();
     store.capture("a", "b:c", "Boundary two").unwrap();
     drop(store);
-    let records = fetch(&path).unwrap();
+    let records = AssistantFetcher::new(Some(path.clone()))
+        .read_records()
+        .unwrap();
     assert_eq!(records.len(), 4);
     let original = records
         .iter()
@@ -51,7 +55,9 @@ fn restart_preserves_original_versions_and_collision_free_logical_identity() {
             .unwrap()
             .thread_id
     );
-    let replay = fetch(&path).unwrap();
+    let replay = AssistantFetcher::new(Some(path.clone()))
+        .read_records()
+        .unwrap();
     assert_eq!(
         records
             .iter()

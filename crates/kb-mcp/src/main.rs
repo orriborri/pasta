@@ -14,7 +14,7 @@ use std::sync::Arc;
 struct SearchKnowledgeParams {
     /// Semantic search query
     query: String,
-    /// Filter by source: slack, gmail, linear, git, gdocs, calendar, vault
+    /// Filter by source name (a name from `kb sync --help`)
     source: Option<String>,
     /// Max results (default 10)
     limit: Option<usize>,
@@ -24,7 +24,7 @@ struct SearchKnowledgeParams {
 struct ChangesParams {
     /// Opaque cursor returned by a previous `get_changes` call. Omit to bootstrap.
     cursor: Option<String>,
-    /// Filter by source: slack, gmail, linear, gitlab, git, gdocs, calendar, vault.
+    /// Filter by source name (a name from `kb sync --help`).
     source: Option<String>,
     /// Max records per page (default 200, maximum 1000).
     limit: Option<usize>,

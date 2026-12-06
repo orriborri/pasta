@@ -1,3 +1,4 @@
+use crate::fetcher::{FetchFuture, Fetcher};
 use anyhow::Result;
 use chrono::{DateTime, NaiveDate, Utc};
 use kb_core::{Kind, Record, Source, SyncState};
@@ -37,7 +38,7 @@ impl CalendarFetcher {
     ///
     /// # Errors
     /// Returns error if the gog CLI fails.
-    pub async fn fetch(&self, state: &SyncState) -> Result<Vec<Record>> {
+    pub async fn read_records(&self, state: &SyncState) -> Result<Vec<Record>> {
         let since = state.cursor("calendar_forward").unwrap_or_else(|| {
             let d = Utc::now() - chrono::Duration::days(self.lookback_days);
             d.to_rfc3339()
@@ -212,6 +213,12 @@ struct Attendee {
     response_status: Option<String>,
     #[serde(rename = "self")]
     is_self: Option<bool>,
+}
+
+impl Fetcher for CalendarFetcher {
+    fn fetch<'a>(&'a self, state: &'a SyncState) -> FetchFuture<'a> {
+        Box::pin(self.read_records(state))
+    }
 }
 
 #[cfg(test)]

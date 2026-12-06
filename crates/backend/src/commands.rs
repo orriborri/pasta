@@ -65,10 +65,8 @@ pub async fn handle(cmd: Command, state: &AppState, tx: &EventTx) {
             let embedder = state.embedder.clone();
             log("kb-sync", "manual sync triggered");
             tokio::spawn(async move {
-                let sources = &[
-                    "slack", "gmail", "linear", "git", "vault", "calendar", "gdocs",
-                ];
-                match kb_sync::run(sources, embedder).await {
+                let sources = kb_sync::default_sources();
+                match kb_sync::run(&sources, embedder).await {
                     Ok(n) => {
                         let _ = tx2.send(Event::Flash {
                             message: format!("kb sync complete: {n} records"),

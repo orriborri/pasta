@@ -1,6 +1,6 @@
 use anyhow::Result;
 use axum::{extract::Query, http::StatusCode, routing::get, Json, Router};
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use kb_core::{KbConfig, Record};
 use kb_query::Kb;
 use kb_storage::{Embedder, ParquetStore};
@@ -19,7 +19,7 @@ struct Cli {
 enum Cmd {
     /// Fetch from sources and store (Parquet → `LanceDB` + Tantivy)
     Sync {
-        /// Sources to sync: slack, gmail, linear, git, vault, calendar, gdocs, assistant, gmail-evidence (local replay; comma-separated, default: all)
+        /// Sources to sync (comma-separated); see the help below for names
         #[arg(short, long)]
         source: Option<String>,
     },
@@ -34,7 +34,7 @@ enum Cmd {
         /// Look back this many days
         #[arg(long, default_value = "2")]
         days: i64,
-        /// Only this source (slack, gmail, linear, ...)
+        /// Only this source (a name from `kb sync --help`)
         #[arg(short, long)]
         source: Option<String>,
     },
@@ -43,7 +43,7 @@ enum Cmd {
         /// Opaque cursor returned by the previous changes page
         #[arg(long)]
         cursor: Option<String>,
-        /// Only this source (slack, gmail, linear, ...)
+        /// Only this source (a name from `kb sync --help`)
         #[arg(short, long)]
         source: Option<String>,
         /// Maximum records to return (1-1000)
@@ -116,7 +116,13 @@ async fn main() -> Result<()> {
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
 
-    let cli = Cli::parse();
+    // The source list in `sync --help` comes from the registry, not from this file.
+    let matches = Cli::command()
+        .mut_subcommand("sync", |sync| {
+            sync.mut_arg("source", |arg| arg.help(sync_source_help()))
+        })
+        .get_matches();
+    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     let config = pasta_common::config::kb_config();
 
     match cli.command {
@@ -154,9 +160,19 @@ async fn main() -> Result<()> {
     }
 }
 
+fn sync_source_help() -> String {
+    format!(
+        "Sources to sync, comma-separated (default: {}; every source: {})",
+        kb_sync::default_sources().join(", "),
+        kb_sync::source_names().join(", ")
+    )
+}
+
 async fn cmd_sync(source_filter: Option<&str>) -> Result<()> {
-    let sources: Vec<&str> =
-        source_filter.map_or_else(|| kb_sync::ALL_SOURCES.to_vec(), |s| s.split(',').collect());
+    let sources: Vec<&str> = source_filter.map_or_else(
+        || kb_sync::default_sources().into_iter().collect(),
+        |list| list.split(',').collect(),
+    );
     let embedder = Arc::new(Embedder::init().await?);
     let model = embedder.model_name();
     let count = kb_sync::run(&sources, embedder).await?;
