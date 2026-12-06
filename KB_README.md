@@ -161,7 +161,7 @@ Set `PASTA_ASSISTANT_DATABASE` to the local SQLite attention/evidence store.
 Parquet/text/vector/graph pipeline. The knowledge MCP exposes the same operation
 as `sync_assistant_captures`, without model-controlled paths. This dedicated path
 does not write vault metadata. For other sync paths on a read-only NAS vault,
-set `[kb] write_vault_metadata = false`. Captures use source `vault` with original
+set `[kb] write_vault_metadata = false`. Captures use source `assistant` with original
 origin tags and stable `vault-assistant-<id>` references.
 
 Gmail now imports account-qualified full-message evidence snapshots rather than
