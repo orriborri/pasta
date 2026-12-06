@@ -32,6 +32,10 @@ _Avoid_: draft ID, auto ID
 A file as it is kept on the NAS, filed under its **JD ID**. Pasta reads **Originals** but never changes them.
 _Avoid_: source file, master copy
 
+**Extracted text**:
+Markdown generated from an **Original** so it can be searched. It is stored with Pasta's data, can always be regenerated, and is never placed next to the **Original**.
+_Avoid_: converted file, copy
+
 **Folder mapping**:
 An approved pairing of a cloud folder with one **JD ID**, so every file in that folder is filed there during migration.
 _Avoid_: rule, route
