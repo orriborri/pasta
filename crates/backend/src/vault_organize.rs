@@ -6,11 +6,10 @@ use anyhow::Result;
 use chrono::{Local, NaiveDate, TimeZone};
 use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
 
 use kb_core::Record;
 use kb_storage::ParquetStore;
-use pasta_common::vault::{vault_path, VaultLayout};
+use pasta_common::vault::Vault;
 
 /// One daily activity entry: (source, summary, backlinks).
 type ActivityItem = (String, String, Vec<String>);
@@ -55,12 +54,14 @@ fn daily_candidates(records: &[Record], today: NaiveDate) -> Vec<(String, String
 ///
 /// # Errors
 /// Returns an error if the daily note cannot be written.
-pub async fn generate_daily() -> Result<()> {
+pub async fn generate_daily(vault: &Vault) -> Result<()> {
     let today = Local::now().format("%Y-%m-%d").to_string();
     let today_date = Local::now().date_naive();
-    let vault = Path::new(vault_path());
-    let layout = VaultLayout::new(vault);
-    let daily_path = layout.daily_note(&today);
+    // The daily note lives in the Intake, which has no approved JD ID yet, so
+    // there is nothing to write until it does.
+    let Some(daily_path) = vault.daily_note(&today) else {
+        return Ok(());
+    };
 
     // Pull the current version of each record from kb-engine's Parquet store.
     let cfg = pasta_common::config::kb_config();

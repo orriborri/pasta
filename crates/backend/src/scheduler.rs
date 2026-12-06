@@ -65,7 +65,7 @@ fn run_fetch_cycle(state: AppState) -> Pin<Box<dyn Future<Output = ()> + Send>> 
 fn run_vault_maintenance(_state: AppState) -> Pin<Box<dyn Future<Output = ()> + Send>> {
     Box::pin(async move {
         tokio::task::spawn_blocking(|| {
-            crate::fetchers::vault_manager::run();
+            crate::fetchers::vault_manager::run(&pasta_common::vault::Vault::from_config());
             log("vault-manager", "maintenance complete");
         })
         .await
@@ -75,7 +75,7 @@ fn run_vault_maintenance(_state: AppState) -> Pin<Box<dyn Future<Output = ()> + 
 
 fn run_trello_sync(_state: AppState) -> Pin<Box<dyn Future<Output = ()> + Send>> {
     Box::pin(async move {
-        if let Err(e) = crate::trello::sync().await {
+        if let Err(e) = crate::trello::sync(&pasta_common::vault::Vault::from_config()).await {
             log("trello", &format!("sync failed: {e}"));
         }
     })

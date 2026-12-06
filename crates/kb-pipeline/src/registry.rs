@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use pasta_common::note;
 
@@ -23,10 +23,9 @@ pub struct ProjectEntry {
 
 impl EntityRegistry {
     #[must_use]
-    pub fn load(vault_path: &str) -> Self {
-        let vault = PathBuf::from(vault_path);
-        let people = load_people(&vault.join("People"));
-        let projects = load_projects(&vault.join("1. Projects"));
+    pub fn load(vault: &pasta_common::vault::Vault) -> Self {
+        let people = load_people(&vault.people());
+        let projects = load_projects(&vault.root().join("1. Projects"));
         Self { people, projects }
     }
 

@@ -19,9 +19,9 @@ pub struct EntityManager {
 
 impl EntityManager {
     #[must_use]
-    pub fn new(vault_path: &str, allowlist: InternalAllowlist) -> Self {
+    pub fn new(vault: &pasta_common::vault::Vault, allowlist: InternalAllowlist) -> Self {
         Self {
-            people_dir: PathBuf::from(vault_path).join("People"),
+            people_dir: vault.people(),
             allowlist,
         }
     }

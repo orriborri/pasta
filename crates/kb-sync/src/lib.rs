@@ -2,7 +2,7 @@ use anyhow::Result;
 use chrono::Local;
 use kb_core::{Record, Source, SyncState};
 use kb_storage::{embedder, ParquetStore, TextIndex, VectorStore};
-use pasta_common::vault::VaultLayout;
+use pasta_common::vault::Vault;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -21,12 +21,10 @@ pub const ALL_SOURCES: &[&str] = &[
     "assistant",
 ];
 
-/// Returns the feeds directory path using `VaultLayout`.
-/// This ensures the feeds directory is always relative to the configured vault path.
+/// The `.feeds/` directory of `vault`.
 #[must_use]
-pub fn feeds_dir() -> PathBuf {
-    let vault_path = Path::new(&pasta_common::config::get().general.vault_path);
-    VaultLayout::new(vault_path).feeds()
+pub fn feeds_dir(vault: &Vault) -> PathBuf {
+    vault.feeds()
 }
 
 /// Fetch records plus the sources that completed successfully.
@@ -101,10 +99,7 @@ async fn fetch_outcome_with_lookback(sources: &[&str], lookback_days: i64) -> Re
                     .collect();
                 kb_fetchers::git::GitFetcher::new(repos).fetch(&state)
             }
-            "vault" => {
-                let vault_path = &pasta_common::config::get().general.vault_path;
-                kb_fetchers::vault::VaultFetcher::new(vault_path).fetch()
-            }
+            "vault" => kb_fetchers::vault::VaultFetcher::new(Vault::from_config()).fetch(),
             "calendar" => {
                 let cal_ids = pasta_common::config::get().gog.calendar_ids.clone();
                 kb_fetchers::calendar::CalendarFetcher::new()
@@ -176,7 +171,7 @@ async fn index_with_vault_writes(
     let parquet = ParquetStore::new(&config);
     // Save complete fetched records before any transformation or API call.
     parquet.write_changed(&records)?;
-    let vault_path = &pasta_common::config::get().general.vault_path;
+    let vault = Vault::from_config();
     // Revisit durable records on every cycle, even when fetch returns no new
     // records. Hashes describe completed indexes, never merely attempted writes.
     let state = SyncState::open(&config)?;
@@ -192,7 +187,7 @@ async fn index_with_vault_writes(
         })
         .collect();
     let retired_ids: Vec<_> = retired.iter().map(|record| record.id.clone()).collect();
-    let all_records = kb_pipeline::prepare_evidence(current, vault_path);
+    let all_records = kb_pipeline::prepare_evidence(current, vault.root());
 
     // Entity management
     let kb_cfg = &pasta_common::config::get().kb;
@@ -200,10 +195,10 @@ async fn index_with_vault_writes(
         domains: kb_cfg.internal_domains.clone(),
         slack_is_internal: kb_cfg.internal_slack,
     };
-    let entity_mgr = kb_pipeline::entity_manager::EntityManager::new(vault_path, allowlist);
+    let entity_mgr = kb_pipeline::entity_manager::EntityManager::new(&vault, allowlist);
     if write_vault_metadata {
         let discoveries = entity_mgr.update_from_records(&all_records);
-        kb_pipeline::discoveries::surface_discoveries(vault_path, &discoveries);
+        kb_pipeline::discoveries::surface_discoveries(&vault, &discoveries);
     }
 
     // Hash filter unchanged records
@@ -286,7 +281,7 @@ pub fn write_feeds(records: &[Record]) -> Result<()> {
 /// # Errors
 /// Returns an error if the feeds directory or a feed file cannot be written.
 pub fn write_feeds_for_sources(records: &[Record], successful_sources: &[String]) -> Result<()> {
-    let feeds_path = feeds_dir();
+    let feeds_path = feeds_dir(&Vault::from_config());
     fs::create_dir_all(&feeds_path)?;
     let now = Local::now().format("%Y-%m-%dT%H:%M");
 
@@ -705,55 +700,23 @@ mod tests {
         let _ = fs::remove_dir_all(directory);
     }
 
-    /// Test that kb-sync's `write_feeds` uses `VaultLayout` instead of hardcoded path
+    /// `.feeds/` is a folder directly under the vault root it is given.
     #[test]
-    fn write_feeds_uses_vault_layout_for_feeds_dir() {
-        // This test verifies that write_feeds uses VaultLayout::feeds() instead
-        // of a hardcoded absolute path like "/home/orre/Obsidian/Readpeak/.feeds"
+    fn feeds_dir_is_under_the_vault_root() {
+        let root = std::env::temp_dir().join(format!("pasta-feeds-root-{}", std::process::id()));
+        let vault = Vault::new(&root);
 
-        let feeds_path = feeds_dir();
-
-        // The path should end with .feeds
-        assert!(feeds_path.to_string_lossy().ends_with("/.feeds"));
-
-        // The path should be constructed from the vault path in config
-        let config = pasta_common::config::get();
-        let vault_path = Path::new(&config.general.vault_path);
-        assert_eq!(feeds_path, vault_path.join(".feeds"));
+        assert_eq!(feeds_dir(&vault), root.join(".feeds"));
     }
 
-    /// Test that kb-sync uses configured vault path from config
+    /// Each vault gets its own feeds folder, so a feeds write follows the vault it is given.
     #[test]
-    fn kb_sync_uses_configured_vault_path() {
-        // This test verifies that kb-sync uses the vault path from config
-        // rather than a hardcoded absolute path
+    fn feeds_dir_follows_the_vault_it_is_given() {
+        let first = Vault::new("/scratch/vault-one");
+        let second = Vault::new("/scratch/vault-two");
 
-        let config = pasta_common::config::get();
-        let vault_path = Path::new(&config.general.vault_path);
-        let feeds_path = feeds_dir();
-
-        // The feeds directory should be a subdirectory of the vault path
-        assert!(feeds_path.starts_with(vault_path));
-
-        // The path should be exactly vault_path/.feeds
-        assert_eq!(feeds_path, vault_path.join(".feeds"));
-    }
-
-    /// Test that `feeds_dir` returns a vault-relative path
-    #[test]
-    fn feeds_dir_is_vault_relative() {
-        // This test verifies that feeds_dir() returns a path relative to
-        // the configured vault path, not an absolute hardcoded path
-
-        let config = pasta_common::config::get();
-        let vault_path = Path::new(&config.general.vault_path);
-        let feeds_path = feeds_dir();
-
-        // The path should start with the vault path
-        assert!(feeds_path.starts_with(vault_path));
-
-        // The path should end with .feeds
-        assert!(feeds_path.to_string_lossy().ends_with("/.feeds"));
+        assert_eq!(feeds_dir(&first), Path::new("/scratch/vault-one/.feeds"));
+        assert_eq!(feeds_dir(&second), Path::new("/scratch/vault-two/.feeds"));
     }
 
     #[test]

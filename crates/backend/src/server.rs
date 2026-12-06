@@ -96,11 +96,12 @@ pub async fn build_state_snapshot(state: &AppState) -> Event {
         .collect();
     drop(sched);
 
+    let vault = pasta_common::vault::Vault::from_config();
     Event::State {
         native_schedules,
-        tasks: vault::load_tasks(),
-        feeds: vault::load_feeds(),
-        people: vault::load_people(),
+        tasks: vault::load_tasks(&vault),
+        feeds: vault::load_feeds(&vault),
+        people: vault::load_people(&vault),
     }
 }
 

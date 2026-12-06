@@ -9,14 +9,12 @@
 //! Records are read directly from the kb-engine Parquet store, with date filtering
 //! applied in-process.
 
-use std::path::Path;
-
 use chrono::Duration;
 use kb_core::Record;
 use kb_storage::ParquetStore;
 use pasta_common::config;
 use pasta_common::task_match::{classify, Action, MatchAttrs};
-use pasta_common::vault::{STATUS_OPEN, STATUS_PENDING, VaultLayout};
+use pasta_common::vault::{Vault, STATUS_OPEN, STATUS_PENDING};
 
 use crate::util::log;
 
@@ -24,7 +22,7 @@ use crate::util::log;
 ///
 /// # Errors
 /// Returns an error if reading from Parquet store fails.
-pub async fn process(days: i64) -> anyhow::Result<()> {
+pub async fn process(vault: &Vault, days: i64) -> anyhow::Result<()> {
     let config = pasta_common::config::kb_config();
     let store = ParquetStore::new(&config);
     let all_records = store.read_current()?;
@@ -53,7 +51,7 @@ pub async fn process(days: i64) -> anyhow::Result<()> {
                 continue;
             }
         };
-        if create_task(r, signal.as_deref(), status) {
+        if create_task(vault, r, signal.as_deref(), status) {
             if status == STATUS_PENDING { proposed += 1 } else { created += 1 }
         }
     }
@@ -99,10 +97,8 @@ fn kind_to_string(kind: &kb_core::Kind) -> String {
 /// Write a task file with the given status. Deterministic filename derived from
 /// the kb id makes this idempotent across re-runs — including for tasks the user
 /// rejected, which keep their file so they are not proposed again.
-fn create_task(r: &Record, signal: Option<&str>, status: &str) -> bool {
-    let vault = pasta_common::vault::vault_path();
-    let layout = VaultLayout::new(Path::new(vault));
-    let path = layout.tasks().join(format!("kb-{}.md", slugify(&r.id)));
+fn create_task(vault: &Vault, r: &Record, signal: Option<&str>, status: &str) -> bool {
+    let path = vault.tasks().join(format!("kb-{}.md", slugify(&r.id)));
     if path.exists() {
         return false;
     }

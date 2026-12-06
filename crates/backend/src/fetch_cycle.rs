@@ -36,7 +36,9 @@ pub async fn run(event_tx: Option<EventTx>) {
     }
 
     // Generate daily note
-    if let Err(e) = crate::vault_organize::generate_daily().await {
+    if let Err(e) =
+        crate::vault_organize::generate_daily(&pasta_common::vault::Vault::from_config()).await
+    {
         tracing::warn!("daily note generation failed: {e}");
     }
 

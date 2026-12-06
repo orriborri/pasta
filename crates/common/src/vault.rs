@@ -1,171 +1,328 @@
 use std::collections::HashSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::note;
 
-pub fn vault_path() -> &'static str {
-    &crate::config::get().general.vault_path
+/// The JD ID of the management-area folder that holds the Intake, the daily
+/// notes and the triage state. `None` until a human approves that ID in the
+/// next ticket, so features that depend on it stay off until then.
+const INTAKE_JD_ID: Option<&str> = None;
+
+/// Why a JD lookup could not give one answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JdError {
+    /// The text is not an exact `NN.NN` JD ID.
+    InvalidId(String),
+    /// No folder carries this JD ID.
+    NotFound(String),
+    /// More than one folder carries this JD ID.
+    Ambiguous { id: String, matches: Vec<PathBuf> },
+    /// The path is outside the vault, or no ID folder sits above it.
+    NoIdFolder(PathBuf),
 }
 
-/// Single source of truth for all vault-relative paths.
-///
-/// Construct once from the configured vault path, then use its methods
-/// throughout the codebase. This prevents duplicate path literals and
-/// ensures missing directories are logged rather than silently skipped.
-#[derive(Debug, Clone)]
-pub struct VaultLayout {
-    base: std::path::PathBuf,
-    visited: std::sync::Arc<std::sync::Mutex<HashSet<String>>>,
-}
-
-impl VaultLayout {
-    /// Construct a new layout from the configured vault path.
-    /// Logs warnings for any missing vault directories.
-    pub fn new(vault_path: &Path) -> Self {
-        let base = vault_path.to_path_buf();
-        Self {
-            base,
-            visited: std::sync::Arc::new(std::sync::Mutex::new(HashSet::new())),
-        }
-    }
-
-    /// Emit a one-time warning if `subdir` is missing under the vault base.
-    /// Returns `true` when a warning was emitted (the directory is missing and
-    /// this is the first time it was seen), `false` when the directory exists or
-    /// the warning was already emitted. The dedup + return value make the
-    /// missing-directory behaviour testable without capturing stderr.
-    fn warn_if_missing(&self, subdir: &str) -> bool {
-        let path = self.base.join(subdir);
-        if !path.exists() {
-            let mut visited = self.visited.lock().unwrap();
-            if visited.insert(subdir.to_string()) {
-                eprintln!("Warning: vault directory missing: {}", subdir);
-                return true;
+impl std::fmt::Display for JdError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidId(text) => write!(f, "`{text}` is not an NN.NN JD ID"),
+            Self::NotFound(id) => write!(f, "no folder for JD ID {id}"),
+            Self::Ambiguous { id, matches } => {
+                write!(f, "{} folders claim JD ID {id}", matches.len())
+            }
+            Self::NoIdFolder(path) => {
+                write!(f, "no JD ID folder above {}", path.display())
             }
         }
-        false
+    }
+}
+
+impl std::error::Error for JdError {}
+
+/// `NN.NN` exactly: two digits, a dot, two digits.
+fn is_jd_id(text: &str) -> bool {
+    let b = text.as_bytes();
+    b.len() == 5
+        && b[..2].iter().all(u8::is_ascii_digit)
+        && b[2] == b'.'
+        && b[3..].iter().all(u8::is_ascii_digit)
+}
+
+/// The JD ID an ID folder name starts with: `NN.NN` alone, or `NN.NN Label`.
+/// `41.13Training` and `41.130 Label` do not start with an ID.
+#[must_use]
+pub fn id_prefix(name: &str) -> Option<&str> {
+    let id = name.get(..5)?;
+    if !is_jd_id(id) {
+        return None;
+    }
+    match name.as_bytes().get(5) {
+        None | Some(b' ') => Some(id),
+        _ => None,
+    }
+}
+
+/// The two-digit category a category folder starts with (`NN Label`).
+fn category_prefix(name: &str) -> Option<&str> {
+    let number = name.get(..2)?;
+    if !number.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    match name.as_bytes().get(2) {
+        None | Some(b' ') => Some(number),
+        _ => None,
+    }
+}
+
+/// The `(low, high)` range of an area folder (`NN-NN Label`).
+fn area_range(name: &str) -> Option<(u32, u32)> {
+    let low = name.get(..2)?;
+    let high = name.get(3..5)?;
+    if name.as_bytes().get(2) != Some(&b'-') {
+        return None;
+    }
+    if !low.bytes().chain(high.bytes()).all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    match name.as_bytes().get(5) {
+        None | Some(b' ') => Some((low.parse().ok()?, high.parse().ok()?)),
+        _ => None,
+    }
+}
+
+/// A vault on disk, built once from its root and passed to every caller.
+///
+/// It knows the Johnny.Decimal layout: area folders `NN-NN Label`, category
+/// folders `NN Label` and ID folders `NN.NN Label`. It finds the folder for a
+/// JD ID, reads the JD ID of a path, and walks markdown files with the one
+/// rule for which files count (`Kanban*` and `_*` are left out).
+#[derive(Debug, Clone)]
+pub struct Vault {
+    root: PathBuf,
+    warned: std::sync::Arc<std::sync::Mutex<HashSet<String>>>,
+}
+
+impl Vault {
+    /// A vault rooted at `root`. Nothing is read until a method is called.
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self {
+            root: root.into(),
+            warned: std::sync::Arc::new(std::sync::Mutex::new(HashSet::new())),
+        }
     }
 
-    /// Path to the tasks directory (Tasks/)
+    /// The vault at the configured `[general] vault_path`. Entry points call
+    /// this once and pass the result down.
     #[must_use]
-    pub fn tasks(&self) -> std::path::PathBuf {
-        self.warn_if_missing("Tasks");
-        self.base.join("Tasks")
+    pub fn from_config() -> Self {
+        Self::new(&crate::config::get().general.vault_path)
     }
 
-    /// Path to the inbox directory (0. Inbox/)
+    /// The vault root directory.
     #[must_use]
-    pub fn inbox(&self) -> std::path::PathBuf {
-        self.warn_if_missing("0. Inbox");
-        self.base.join("0. Inbox")
+    pub fn root(&self) -> &Path {
+        &self.root
     }
 
-    /// Path to append-only raw personal captures (0. Inbox/Raw/).
+    /// Child directories of `dir` whose names satisfy `keep`, sorted by name.
+    fn child_dirs(dir: &Path, keep: impl Fn(&str) -> bool) -> Vec<PathBuf> {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return vec![];
+        };
+        let mut dirs: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir() && p.file_name().and_then(|n| n.to_str()).is_some_and(&keep))
+            .collect();
+        dirs.sort();
+        dirs
+    }
+
+    /// The folder for an exact `NN.NN` JD ID, looked up through the area and
+    /// category that contain it. Missing or ambiguous IDs are errors.
     ///
-    /// Agent runtimes may write durable user-provided facts, preferences,
-    /// decisions, and notes here instead of relying on runtime-specific memory.
-    #[must_use]
-    pub fn raw_inbox(&self) -> std::path::PathBuf {
-        self.inbox().join("Raw")
+    /// # Errors
+    /// Returns [`JdError`] when the text is not an ID, when no folder carries
+    /// it, or when more than one does.
+    pub fn jd_folder(&self, id: &str) -> Result<PathBuf, JdError> {
+        if !is_jd_id(id) {
+            return Err(JdError::InvalidId(id.to_string()));
+        }
+        let category = &id[..2];
+        let number: u32 = category.parse().unwrap_or_default();
+
+        let areas = Self::child_dirs(&self.root, |n| {
+            area_range(n).is_some_and(|(lo, hi)| lo <= number && number <= hi)
+        });
+        let categories: Vec<PathBuf> = areas
+            .iter()
+            .flat_map(|area| Self::child_dirs(area, |n| category_prefix(n) == Some(category)))
+            .collect();
+        let mut matches: Vec<PathBuf> = categories
+            .iter()
+            .flat_map(|cat| Self::child_dirs(cat, |n| id_prefix(n) == Some(id)))
+            .collect();
+
+        match matches.len() {
+            0 => Err(JdError::NotFound(id.to_string())),
+            1 => Ok(matches.remove(0)),
+            _ => Err(JdError::Ambiguous {
+                id: id.to_string(),
+                matches,
+            }),
+        }
     }
 
-    /// Path to the archive directory (4. Archive/)
-    #[must_use]
-    pub fn archive(&self) -> std::path::PathBuf {
-        self.warn_if_missing("4. Archive");
-        self.base.join("4. Archive")
+    /// The JD ID of the nearest ID folder at or above `path`. A file counts
+    /// only through its parent folder.
+    ///
+    /// # Errors
+    /// Returns [`JdError::NoIdFolder`] when `path` is outside the vault or no
+    /// ID folder sits above it.
+    pub fn jd_id_of(&self, path: &Path) -> Result<String, JdError> {
+        let no_id = || JdError::NoIdFolder(path.to_path_buf());
+        let relative = path.strip_prefix(&self.root).map_err(|_| no_id())?;
+        let parts: Vec<_> = relative.components().collect();
+        let mut current = self.root.clone();
+        let mut nearest = None;
+        for (index, part) in parts.iter().enumerate() {
+            current.push(part.as_os_str());
+            let is_last = index + 1 == parts.len();
+            if is_last && !current.is_dir() {
+                break;
+            }
+            if let Some(id) = part.as_os_str().to_str().and_then(id_prefix) {
+                nearest = Some(id.to_string());
+            }
+        }
+        nearest.ok_or_else(no_id)
     }
 
-    /// Path to the projects directory (1. Projects/)
+    /// The area folders whose content is indexed: every `NN-NN` area except
+    /// the management area `00-09`, whose contents are operational.
     #[must_use]
-    pub fn projects(&self) -> std::path::PathBuf {
-        self.warn_if_missing("1. Projects");
-        self.base.join("1. Projects")
+    pub fn content_area_dirs(&self) -> Vec<PathBuf> {
+        Self::child_dirs(&self.root, |n| {
+            area_range(n).is_some_and(|(lo, _)| lo >= 10)
+        })
     }
 
-    /// Path to the areas directory (2. Areas/)
+    /// Every markdown file under `dir`, recursively. Files whose names start
+    /// with `Kanban` or `_` are left out, here and wherever this is used.
+    /// A `dir` outside the vault yields nothing.
     #[must_use]
-    pub fn areas(&self) -> std::path::PathBuf {
-        self.warn_if_missing("2. Areas");
-        self.base.join("2. Areas")
+    pub fn walk_md(&self, dir: &Path) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        if dir.starts_with(&self.root) {
+            collect_md(dir, &mut files);
+        }
+        files
     }
 
-    /// Path to the resources directory (3. Resources/)
-    #[must_use]
-    pub fn resources(&self) -> std::path::PathBuf {
-        self.warn_if_missing("3. Resources");
-        self.base.join("3. Resources")
+    /// A root-level folder by name, warning once when it is missing.
+    fn named_dir(&self, name: &str) -> PathBuf {
+        let path = self.root.join(name);
+        if !path.exists() {
+            let mut warned = self.warned.lock().unwrap();
+            if warned.insert(name.to_string()) {
+                eprintln!("Warning: vault directory missing: {name}");
+            }
+        }
+        path
     }
 
-    /// Path to the feeds directory (.feeds/)
+    /// The Intake folder, once its JD ID is approved. `None` until then.
     #[must_use]
-    pub fn feeds(&self) -> std::path::PathBuf {
-        self.warn_if_missing(".feeds");
-        self.base.join(".feeds")
+    pub fn intake_dir(&self) -> Option<PathBuf> {
+        let id = INTAKE_JD_ID?;
+        match self.jd_folder(id) {
+            Ok(dir) => Some(dir),
+            Err(e) => {
+                eprintln!("Warning: Intake folder unavailable: {e}");
+                None
+            }
+        }
     }
 
-    /// Path to triage patterns file (0. Inbox/triage-patterns.json)
+    /// Path to the tasks directory (`Tasks/`).
     #[must_use]
-    pub fn triage_patterns(&self) -> std::path::PathBuf {
-        self.inbox().join("triage-patterns.json")
+    pub fn tasks(&self) -> PathBuf {
+        self.named_dir("Tasks")
     }
 
-    /// Path to daily notes directory (0. Inbox/Daily/)
+    /// Path to the people directory (`People/`).
     #[must_use]
-    pub fn daily(&self) -> std::path::PathBuf {
-        self.inbox().join("Daily")
+    pub fn people(&self) -> PathBuf {
+        self.named_dir("People")
     }
 
-    /// Path to a specific daily note
+    /// Path to the feeds directory (`.feeds/`).
     #[must_use]
-    pub fn daily_note(&self, date: &str) -> std::path::PathBuf {
-        self.daily().join(format!("{}.md", date))
+    pub fn feeds(&self) -> PathBuf {
+        self.named_dir(".feeds")
     }
 
-    /// Path to the People directory
+    /// Path to the archive (`Archive/`), where the vault manager moves
+    /// duplicate tasks.
     #[must_use]
-    pub fn people(&self) -> std::path::PathBuf {
-        self.warn_if_missing("People");
-        self.base.join("People")
+    pub fn archive(&self) -> PathBuf {
+        self.root.join("Archive")
     }
 
-    /// Path to the roadmap directory (top-level `Roadmap/`). Initiative source
-    /// files live here; `route_tasks` reads them to seed `Tasks/`.
+    /// Path to the roadmap directory (`Roadmap/`).
     #[must_use]
-    pub fn roadmap(&self) -> std::path::PathBuf {
-        self.base.join("Roadmap")
+    pub fn roadmap(&self) -> PathBuf {
+        self.root.join("Roadmap")
     }
 
     /// Path to the `Waiting For.md` GTD file at the vault root.
     #[must_use]
-    pub fn waiting(&self) -> std::path::PathBuf {
-        self.base.join("Waiting For.md")
+    pub fn waiting(&self) -> PathBuf {
+        self.root.join("Waiting For.md")
     }
 
-    /// Path to the stale-task archive (`4. Archive/Tasks-Stale/`), where the
-    /// vault manager moves duplicate tasks.
+    /// Path to the stale-task archive (`Archive/Tasks-Stale/`).
     #[must_use]
-    pub fn stale_archive(&self) -> std::path::PathBuf {
+    pub fn stale_archive(&self) -> PathBuf {
         self.archive().join("Tasks-Stale")
     }
 
-    /// Path to timetracking directory (0. Inbox/Timetracking/)
+    /// The daily note for `date`, in the Intake. `None` until the Intake exists.
     #[must_use]
-    pub fn timetracking(&self) -> std::path::PathBuf {
-        self.inbox().join("Timetracking")
+    pub fn daily_note(&self, date: &str) -> Option<PathBuf> {
+        self.intake_dir()
+            .map(|dir| dir.join("Daily").join(format!("{date}.md")))
     }
 
-    /// Path to agents directory (0. Inbox/Agents/)
+    /// Raw personal captures, in the Intake. `None` until the Intake exists.
     #[must_use]
-    pub fn agents(&self) -> std::path::PathBuf {
-        self.inbox().join("Agents")
+    pub fn raw_inbox(&self) -> Option<PathBuf> {
+        self.intake_dir().map(|dir| dir.join("Raw"))
     }
 
-    /// Path to the base vault directory
+    /// Triage patterns file, in the Intake. `None` until the Intake exists.
     #[must_use]
-    pub fn base(&self) -> &std::path::Path {
-        &self.base
+    pub fn triage_patterns_path(&self) -> Option<PathBuf> {
+        self.intake_dir()
+            .map(|dir| dir.join("triage-patterns.json"))
+    }
+}
+
+/// Recursively collect markdown files under `dir` (see [`Vault::walk_md`]).
+fn collect_md(dir: &Path, files: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_md(&path, files);
+        } else if path.extension().is_some_and(|e| e == "md") {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            if !name.starts_with("Kanban") && !name.starts_with('_') {
+                files.push(path);
+            }
+        }
     }
 }
 
@@ -282,16 +439,16 @@ pub fn set_column_tag(content: &str, tag: &str) -> String {
     note::set(content, "tags", &format!("[{}]", tags.join(", ")))
 }
 
-pub fn load_tasks() -> Vec<Task> {
-    let layout = VaultLayout::new(Path::new(vault_path()));
-    load_tasks_from(&layout.tasks())
+pub fn load_tasks(vault: &Vault) -> Vec<Task> {
+    load_tasks_from(vault, &vault.tasks())
 }
 
 /// Load every task under `dir`, recursing into initiative subfolders so
 /// routed tasks are not silently hidden. Exposed separately from
 /// `load_tasks` so tests can point it at a scratch directory.
-fn load_tasks_from(dir: &Path) -> Vec<Task> {
-    let mut tasks: Vec<Task> = walk_md_files(dir)
+fn load_tasks_from(vault: &Vault, dir: &Path) -> Vec<Task> {
+    let mut tasks: Vec<Task> = vault
+        .walk_md(dir)
         .iter()
         .filter_map(|p| parse_task(p))
         .collect();
@@ -348,9 +505,8 @@ fn parse_task(path: &Path) -> Option<Task> {
     })
 }
 
-pub fn load_waiting() -> Vec<WaitingItem> {
-    let layout = VaultLayout::new(Path::new(vault_path()));
-    let path = layout.waiting();
+pub fn load_waiting(vault: &Vault) -> Vec<WaitingItem> {
+    let path = vault.waiting();
     let Ok(content) = fs::read_to_string(&path) else {
         return vec![];
     };
@@ -409,14 +565,6 @@ pub fn reject_task(task: &Task) {
     rewrite_status(task, STATUS_REJECTED);
 }
 
-pub fn add_to_inbox(text: &str) {
-    let layout = VaultLayout::new(Path::new(vault_path()));
-    let path = layout.inbox().join("Inbox.md");
-    let mut content = fs::read_to_string(&path).unwrap_or_default();
-    content.push_str(&format!("\n- [ ] {}", text));
-    fs::write(path, content).ok();
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -456,7 +604,7 @@ mod tests {
         fs::write(sub_dir.join("routed-task.md"), TASK_MD).unwrap();
         fs::write(tasks_dir.join("top-level-task.md"), TASK_MD).unwrap();
 
-        let tasks = load_tasks_from(&tasks_dir);
+        let tasks = load_tasks_from(&Vault::new(scratch.path()), &tasks_dir);
 
         assert_eq!(
             tasks.len(),
@@ -469,6 +617,21 @@ mod tests {
         assert!(tasks
             .iter()
             .any(|t| t.path == tasks_dir.join("top-level-task.md")));
+    }
+
+    #[test]
+    fn load_tasks_leaves_out_kanban_and_underscore_files() {
+        let scratch = ScratchDir::new("load_skip");
+        let tasks_dir = scratch.path().join("Tasks");
+        fs::create_dir_all(&tasks_dir).unwrap();
+        fs::write(tasks_dir.join("real.md"), TASK_MD).unwrap();
+        fs::write(tasks_dir.join("Kanban Board.md"), TASK_MD).unwrap();
+        fs::write(tasks_dir.join("_template.md"), TASK_MD).unwrap();
+
+        let tasks = load_tasks(&Vault::new(scratch.path()));
+
+        let names: Vec<String> = tasks.iter().map(Task::file_name).collect();
+        assert_eq!(names, ["real.md"]);
     }
 
     #[test]
@@ -528,7 +691,7 @@ mod tests {
         let before_path = tasks_dir.join("gets-routed.md");
         fs::write(&before_path, TASK_MD).unwrap();
 
-        let before = load_tasks_from(&tasks_dir);
+        let before = load_tasks_from(&Vault::new(scratch.path()), &tasks_dir);
         assert_eq!(before.len(), 2, "both tasks visible before the move");
 
         // Simulate semantic routing relocating one task into an initiative
@@ -536,7 +699,7 @@ mod tests {
         let after_path = sub_dir.join("gets-routed.md");
         fs::rename(&before_path, &after_path).unwrap();
 
-        let after = load_tasks_from(&tasks_dir);
+        let after = load_tasks_from(&Vault::new(scratch.path()), &tasks_dir);
         assert_eq!(
             after.len(),
             2,
@@ -553,179 +716,6 @@ mod tests {
             "the untouched task still loads"
         );
     }
-    // --- VaultLayout Red Phase Tests (expecting implementation) ---
-
-    /// Test that VaultLayout exists and provides paths for all vault directories
-    #[test]
-    fn vault_layout_provides_paths_for_all_directories() {
-        // Create a scratch vault with all directories
-        let scratch = ScratchDir::new("vault_layout");
-        let vault_path = scratch.path();
-
-        // Create all required directories
-        fs::create_dir_all(vault_path.join("Tasks")).unwrap();
-        fs::create_dir_all(vault_path.join("0. Inbox")).unwrap();
-        fs::create_dir_all(vault_path.join("4. Archive")).unwrap();
-        fs::create_dir_all(vault_path.join("1. Projects")).unwrap();
-        fs::create_dir_all(vault_path.join("2. Areas")).unwrap();
-        fs::create_dir_all(vault_path.join("3. Resources")).unwrap();
-        fs::create_dir_all(vault_path.join(".feeds")).unwrap();
-
-        // Try to construct VaultLayout - this will fail to compile initially
-        let _layout = VaultLayout::new(vault_path);
-    }
-
-    /// Test that VaultLayout methods return correct paths
-    #[test]
-    fn vault_layout_tasks_path() {
-        let scratch = ScratchDir::new("tasks_path");
-        let vault_path = scratch.path();
-        fs::create_dir_all(vault_path.join("Tasks")).unwrap();
-
-        let layout = VaultLayout::new(vault_path);
-
-        let tasks_path = layout.tasks();
-        assert_eq!(tasks_path, vault_path.join("Tasks"));
-    }
-
-    /// Test that VaultLayout Inbox method returns correct path
-    #[test]
-    fn vault_layout_inbox_path() {
-        let scratch = ScratchDir::new("inbox_path");
-        let vault_path = scratch.path();
-        fs::create_dir_all(vault_path.join("0. Inbox")).unwrap();
-
-        let layout = VaultLayout::new(vault_path);
-
-        let inbox_path = layout.inbox();
-        assert_eq!(inbox_path, vault_path.join("0. Inbox"));
-    }
-
-    /// Test that VaultLayout Archive method returns correct path
-    #[test]
-    fn vault_layout_archive_path() {
-        let scratch = ScratchDir::new("archive_path");
-        let vault_path = scratch.path();
-        fs::create_dir_all(vault_path.join("4. Archive")).unwrap();
-
-        let layout = VaultLayout::new(vault_path);
-
-        let archive_path = layout.archive();
-        assert_eq!(archive_path, vault_path.join("4. Archive"));
-    }
-
-    /// Test that VaultLayout Projects method returns correct path
-    #[test]
-    fn vault_layout_projects_path() {
-        let scratch = ScratchDir::new("projects_path");
-        let vault_path = scratch.path();
-        fs::create_dir_all(vault_path.join("1. Projects")).unwrap();
-
-        let layout = VaultLayout::new(vault_path);
-
-        let projects_path = layout.projects();
-        assert_eq!(projects_path, vault_path.join("1. Projects"));
-    }
-
-    /// Test that VaultLayout Areas method returns correct path
-    #[test]
-    fn vault_layout_areas_path() {
-        let scratch = ScratchDir::new("areas_path");
-        let vault_path = scratch.path();
-        fs::create_dir_all(vault_path.join("2. Areas")).unwrap();
-
-        let layout = VaultLayout::new(vault_path);
-
-        let areas_path = layout.areas();
-        assert_eq!(areas_path, vault_path.join("2. Areas"));
-    }
-
-    /// Test that VaultLayout Resources method returns correct path
-    #[test]
-    fn vault_layout_resources_path() {
-        let scratch = ScratchDir::new("resources_path");
-        let vault_path = scratch.path();
-        fs::create_dir_all(vault_path.join("3. Resources")).unwrap();
-
-        let layout = VaultLayout::new(vault_path);
-
-        let resources_path = layout.resources();
-        assert_eq!(resources_path, vault_path.join("3. Resources"));
-    }
-
-    /// Test that VaultLayout feeds method returns correct path (vault-relative)
-    #[test]
-    fn vault_layout_feeds_path_is_vault_relative() {
-        let scratch = ScratchDir::new("feeds_path");
-        let vault_path = scratch.path();
-        fs::create_dir_all(vault_path.join(".feeds")).unwrap();
-
-        let layout = VaultLayout::new(vault_path);
-
-        let feeds_path = layout.feeds();
-        assert_eq!(feeds_path, vault_path.join(".feeds"));
-        // Ensure it's not a hardcoded absolute path
-        assert!(!feeds_path
-            .to_string_lossy()
-            .contains("/home/orre/Obsidian/Readpeak/.feeds"));
-    }
-
-    /// A missing vault directory emits a warning (rather than silently
-    /// returning an empty listing).
-    #[test]
-    fn vault_layout_warns_on_missing_directory() {
-        let scratch = ScratchDir::new("missing_dir");
-        // Intentionally don't create the Tasks directory.
-        let layout = VaultLayout::new(scratch.path());
-
-        assert!(
-            layout.warn_if_missing("Tasks"),
-            "a missing directory must emit a warning"
-        );
-        // The accessor still returns the composed path so callers keep working.
-        assert_eq!(layout.tasks(), scratch.path().join("Tasks"));
-    }
-
-    /// A missing directory warns only once — repeat accesses are deduplicated.
-    #[test]
-    fn vault_layout_warns_once_per_directory() {
-        let scratch = ScratchDir::new("dedup");
-        let layout = VaultLayout::new(scratch.path());
-
-        assert!(
-            layout.warn_if_missing("Tasks"),
-            "first access to a missing directory warns"
-        );
-        assert!(
-            !layout.warn_if_missing("Tasks"),
-            "subsequent accesses are deduplicated (no repeat warning)"
-        );
-    }
-
-    /// Test that VaultLayout is a singleton pattern - one instance for the vault
-    #[test]
-    fn vault_layout_is_single_source_of_truth() {
-        let scratch = ScratchDir::new("singleton");
-        let vault_path = scratch.path();
-        fs::create_dir_all(vault_path.join("Tasks")).unwrap();
-        fs::create_dir_all(vault_path.join(".feeds")).unwrap();
-
-        let layout = VaultLayout::new(vault_path);
-
-        // All methods should use the same base path
-        assert_eq!(layout.tasks().parent(), Some(vault_path));
-        assert_eq!(layout.feeds().parent(), Some(vault_path));
-        assert_eq!(layout.inbox().parent(), Some(vault_path));
-    }
-
-    /// Test that VaultLayout prevents hardcoded paths - all paths derived from config
-    #[test]
-    fn vault_layout_no_hardcoded_paths() {
-        // This test verifies that no literal paths like "Tasks", "0. Inbox", etc.
-        // appear outside of VaultLayout in the codebase
-        // (Verified via grep search, not a runtime test)
-    }
-
     #[test]
     fn column_tag_returns_the_column_when_present_and_none_otherwise() {
         let with_col = "---\ntags: [today, project]\n---\nbody\n";
@@ -851,33 +841,159 @@ mod tests {
             "---\ntitle: No priority\nstatus: open\npriority: today\n---\nstatus: maybe\n"
         );
     }
-}
 
-/// Recursively collect `.md` files under `dir`, skipping Kanban board files and
-/// `_`-prefixed files (templates and plugin state, not content).
-#[must_use]
-pub fn walk_md_files(dir: &Path) -> Vec<std::path::PathBuf> {
-    let mut files = Vec::new();
-    let Ok(entries) = fs::read_dir(dir) else {
-        return files;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            files.extend(walk_md_files(&path));
-        } else if path.extension().is_some_and(|e| e == "md") {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            if !name.starts_with("Kanban") && !name.starts_with('_') {
-                files.push(path);
-            }
+    /// A JDex tree with `41.13 Training` and `41.1 Pilot` under one category,
+    /// a garden area for a second category, and the management area `00-09`.
+    fn jdex_tree(root: &Path) {
+        for dir in [
+            "40-49 Volunteering/41 Sea rescue/41.13 Training",
+            "40-49 Volunteering/41 Sea rescue/41.12 Pilot",
+            "10-19 Home/11 Garden/11.02 Plants",
+            "00-09 System/00 Management/00.01 Intake",
+        ] {
+            fs::create_dir_all(root.join(dir)).unwrap();
         }
     }
-    files
+
+    #[test]
+    fn jd_folder_resolves_an_id_to_its_nested_folder() {
+        let scratch = ScratchDir::new("jd_folder");
+        jdex_tree(scratch.path());
+        let vault = Vault::new(scratch.path());
+
+        assert_eq!(
+            vault.jd_folder("41.13").unwrap(),
+            scratch
+                .path()
+                .join("40-49 Volunteering/41 Sea rescue/41.13 Training")
+        );
+    }
+
+    #[test]
+    fn jd_folder_does_not_match_an_id_that_is_a_prefix_of_another() {
+        let scratch = ScratchDir::new("jd_prefix");
+        jdex_tree(scratch.path());
+        let vault = Vault::new(scratch.path());
+
+        assert_eq!(
+            vault.jd_folder("41.12").unwrap(),
+            scratch
+                .path()
+                .join("40-49 Volunteering/41 Sea rescue/41.12 Pilot"),
+            "41.12 must resolve to its own folder, not 41.13"
+        );
+        assert!(matches!(
+            vault.jd_folder("41.1"),
+            Err(JdError::InvalidId(_))
+        ));
+        assert!(matches!(
+            vault.jd_folder("41.130"),
+            Err(JdError::InvalidId(_))
+        ));
+        assert!(matches!(
+            vault.jd_folder("41.20"),
+            Err(JdError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn jd_folder_reports_an_ambiguous_id_instead_of_guessing() {
+        let scratch = ScratchDir::new("jd_ambiguous");
+        jdex_tree(scratch.path());
+        fs::create_dir_all(
+            scratch
+                .path()
+                .join("40-49 Volunteering/41 Sea rescue/41.13 Duplicate"),
+        )
+        .unwrap();
+        let vault = Vault::new(scratch.path());
+
+        assert!(matches!(
+            vault.jd_folder("41.13"),
+            Err(JdError::Ambiguous { .. })
+        ));
+    }
+
+    #[test]
+    fn jd_id_of_reads_the_id_of_the_nearest_id_folder() {
+        let scratch = ScratchDir::new("jd_id_of");
+        jdex_tree(scratch.path());
+        let training = scratch
+            .path()
+            .join("40-49 Volunteering/41 Sea rescue/41.13 Training");
+        fs::write(training.join("session.md"), "x").unwrap();
+        let vault = Vault::new(scratch.path());
+
+        assert_eq!(
+            vault.jd_id_of(&training.join("session.md")).unwrap(),
+            "41.13"
+        );
+        assert_eq!(vault.jd_id_of(&training).unwrap(), "41.13");
+        assert!(matches!(
+            vault.jd_id_of(&scratch.path().join("40-49 Volunteering/notes.md")),
+            Err(JdError::NoIdFolder(_))
+        ));
+        assert!(matches!(
+            vault.jd_id_of(Path::new("/elsewhere/41.13 Training/x.md")),
+            Err(JdError::NoIdFolder(_))
+        ));
+    }
+
+    #[test]
+    fn jd_id_prefix_needs_an_exact_id_followed_by_space_or_end() {
+        assert_eq!(id_prefix("41.13 Training"), Some("41.13"));
+        assert_eq!(id_prefix("41.13"), Some("41.13"));
+        assert_eq!(id_prefix("41.13Training"), None);
+        assert_eq!(id_prefix("41.130 Training"), None);
+        assert_eq!(id_prefix("41.1 Pilot"), None, "41.1 is not an NN.NN ID");
+        assert_eq!(id_prefix(""), None);
+        assert_eq!(id_prefix("41 Sea rescue"), None);
+    }
+
+    #[test]
+    fn content_area_dirs_leaves_out_the_management_area() {
+        let scratch = ScratchDir::new("content_areas");
+        jdex_tree(scratch.path());
+        let vault = Vault::new(scratch.path());
+
+        let names: Vec<String> = vault
+            .content_area_dirs()
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(names, ["10-19 Home", "40-49 Volunteering"]);
+    }
+
+    #[test]
+    fn walk_md_skips_kanban_and_underscore_files_everywhere() {
+        let scratch = ScratchDir::new("walk_rule");
+        let tasks = scratch.path().join("Tasks");
+        fs::create_dir_all(tasks.join("sub")).unwrap();
+        for file in [
+            "a.md",
+            "Kanban Board.md",
+            "_template.md",
+            "sub/b.md",
+            "sub/Kanban x.md",
+            "sub/_state.md",
+            "c.txt",
+        ] {
+            fs::write(tasks.join(file), "x").unwrap();
+        }
+        let vault = Vault::new(scratch.path());
+
+        let mut found: Vec<PathBuf> = vault
+            .walk_md(&tasks)
+            .iter()
+            .map(|p| p.strip_prefix(&tasks).unwrap().to_path_buf())
+            .collect();
+        found.sort();
+        assert_eq!(found, [PathBuf::from("a.md"), PathBuf::from("sub/b.md")]);
+    }
 }
 
-pub fn load_feeds() -> Vec<Feed> {
-    let layout = VaultLayout::new(Path::new(vault_path()));
-    let dir = layout.feeds();
+pub fn load_feeds(vault: &Vault) -> Vec<Feed> {
+    let dir = vault.feeds();
     let Ok(entries) = fs::read_dir(&dir) else {
         return vec![];
     };
@@ -898,11 +1014,10 @@ pub fn load_feeds() -> Vec<Feed> {
     feeds
 }
 
-pub fn load_people() -> Vec<Person> {
-    let layout = VaultLayout::new(Path::new(vault_path()));
+pub fn load_people(vault: &Vault) -> Vec<Person> {
     let mut people: std::collections::HashMap<String, Person> = std::collections::HashMap::new();
 
-    for w in load_waiting() {
+    for w in load_waiting(vault) {
         let name = w.person.trim().to_string();
         if name.is_empty() {
             continue;
@@ -917,7 +1032,7 @@ pub fn load_people() -> Vec<Person> {
         entry.waiting_on.push(w.item);
     }
 
-    let tasks_dir = layout.tasks();
+    let tasks_dir = vault.tasks();
     if let Ok(entries) = fs::read_dir(&tasks_dir) {
         for entry in entries.flatten() {
             let path = entry.path();
@@ -942,7 +1057,7 @@ pub fn load_people() -> Vec<Person> {
         }
     }
 
-    let people_dir = layout.people();
+    let people_dir = vault.people();
     if let Ok(entries) = fs::read_dir(&people_dir) {
         for entry in entries.flatten() {
             let path = entry.path();
@@ -1003,21 +1118,18 @@ pub struct TriagePattern {
     pub last_updated: String,
 }
 
-pub fn triage_patterns_path() -> std::path::PathBuf {
-    let layout = VaultLayout::new(Path::new(vault_path()));
-    layout.inbox().join("triage-patterns.json")
-}
-
-pub fn load_triage_patterns() -> Vec<TriagePattern> {
-    let path = triage_patterns_path();
-    fs::read_to_string(&path)
-        .ok()
+pub fn load_triage_patterns(vault: &Vault) -> Vec<TriagePattern> {
+    vault
+        .triage_patterns_path()
+        .and_then(|path| fs::read_to_string(path).ok())
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default()
 }
 
-pub fn save_triage_patterns(patterns: &[TriagePattern]) {
-    let path = triage_patterns_path();
+pub fn save_triage_patterns(vault: &Vault, patterns: &[TriagePattern]) {
+    let Some(path) = vault.triage_patterns_path() else {
+        return;
+    };
     if let Ok(json) = serde_json::to_string_pretty(patterns) {
         fs::write(path, json).ok();
     }

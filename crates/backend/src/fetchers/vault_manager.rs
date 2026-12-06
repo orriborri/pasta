@@ -1,30 +1,26 @@
 use chrono::{Local, NaiveDate};
 use std::fs;
-use std::path::Path;
 
 use pasta_common::note;
-use pasta_common::vault::{vault_path, VaultLayout};
+use pasta_common::vault::Vault;
 
-pub fn run() {
-    deduplicate_tasks();
-    backfill_issue_tags();
-    close_merged_mr_tasks();
-    flag_stale_tasks();
-    check_project_integrity();
+pub fn run(vault: &Vault) {
+    deduplicate_tasks(vault);
+    backfill_issue_tags(vault);
+    close_merged_mr_tasks(vault);
+    flag_stale_tasks(vault);
     cleanup_old_logs();
-    update_triage_patterns();
-    route_new_tasks_sync();
+    update_triage_patterns(vault);
+    route_new_tasks_sync(vault);
 }
 
 /// Give Linear-sourced tasks an `issue:` frontmatter field (e.g. `AD-359`),
 /// derived from `source_url`, so the issue key is queryable without parsing the URL.
-fn backfill_issue_tags() {
-    let vault = Path::new(vault_path());
-    let layout = VaultLayout::new(vault);
-    let tasks_dir = layout.tasks();
+fn backfill_issue_tags(vault: &Vault) {
+    let tasks_dir = vault.tasks();
     let mut tagged = 0;
 
-    for path in walk_md_files(&tasks_dir) {
+    for path in vault.walk_md(&tasks_dir) {
         let Ok(content) = fs::read_to_string(&path) else {
             continue;
         };
@@ -58,16 +54,14 @@ fn backfill_issue_tags() {
 
 /// Find tasks that reference the same work item (MR or Linear issue) and merge them.
 /// Keeps the task with more content; archives the duplicate.
-fn deduplicate_tasks() {
+fn deduplicate_tasks(vault: &Vault) {
     use std::collections::HashMap;
 
-    let vault = Path::new(vault_path());
-    let layout = VaultLayout::new(vault);
-    let tasks_dir = layout.tasks();
-    let archive_dir = layout.stale_archive();
+    let tasks_dir = vault.tasks();
+    let archive_dir = vault.stale_archive();
     fs::create_dir_all(&archive_dir).ok();
 
-    let files = walk_md_files(&tasks_dir);
+    let files = vault.walk_md(&tasks_dir);
 
     // Build a map of work-item key → list of (path, content-length)
     let mut work_items: HashMap<String, Vec<(std::path::PathBuf, usize)>> = HashMap::new();
@@ -170,12 +164,10 @@ fn extract_mr_from_name(name: &str) -> Option<String> {
     None
 }
 
-fn close_merged_mr_tasks() {
-    let vault = Path::new(vault_path());
-    let layout = VaultLayout::new(vault);
-    let tasks_dir = layout.tasks();
+fn close_merged_mr_tasks(vault: &Vault) {
+    let tasks_dir = vault.tasks();
 
-    for path in walk_md_files(&tasks_dir) {
+    for path in vault.walk_md(&tasks_dir) {
         let Ok(content) = fs::read_to_string(&path) else {
             continue;
         };
@@ -247,13 +239,11 @@ fn parse_mr_url(url: &str) -> Option<(String, &str)> {
     Some((encoded, iid))
 }
 
-fn flag_stale_tasks() {
-    let vault = Path::new(vault_path());
-    let layout = VaultLayout::new(vault);
-    let tasks_dir = layout.tasks();
+fn flag_stale_tasks(vault: &Vault) {
+    let tasks_dir = vault.tasks();
     let cutoff = Local::now().date_naive() - chrono::Duration::days(14);
 
-    for path in walk_md_files(&tasks_dir) {
+    for path in vault.walk_md(&tasks_dir) {
         if let Ok(content) = fs::read_to_string(&path) {
             // Remove stale flag if task now has a due date or is no longer todo
             if note::has_value(&content, "stale", "true") {
@@ -283,64 +273,6 @@ fn flag_stale_tasks() {
     }
 }
 
-fn check_project_integrity() {
-    let vault = Path::new(vault_path());
-    let layout = VaultLayout::new(vault);
-    let projects_dir = layout.projects();
-    let tasks_dir = layout.tasks();
-
-    let Ok(project_entries) = fs::read_dir(&projects_dir) else {
-        return;
-    };
-
-    let mut task_projects: Vec<String> = Vec::new();
-    if let Ok(entries) = fs::read_dir(&tasks_dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().is_some_and(|e| e == "md") {
-                if let Ok(content) = fs::read_to_string(&path) {
-                    if let Some(proj) = note::value(&content, "project") {
-                        let proj = proj.replace("[[", "").replace("]]", "");
-                        if !proj.is_empty() {
-                            task_projects.push(proj);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    for entry in project_entries.flatten() {
-        let path = entry.path();
-        if path.extension().is_some_and(|e| e == "md") {
-            let project_name = path
-                .file_stem()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_string();
-            if !task_projects.iter().any(|t| t == &project_name) {
-                if let Ok(content) = fs::read_to_string(&path) {
-                    if !content.contains("⚠️ No active next action") {
-                        let updated =
-                            format!("{}\n\n> ⚠️ No active next action\n", content.trim_end());
-                        fs::write(&path, updated).ok();
-                    }
-                }
-            } else if let Ok(content) = fs::read_to_string(&path) {
-                if content.contains("> ⚠️ No active next action") {
-                    let updated = content.replace("\n\n> ⚠️ No active next action\n", "");
-                    fs::write(&path, updated).ok();
-                }
-            }
-        }
-    }
-}
-
-/// Recursively walk a directory and return all `.md` file paths (skipping Kanban board files).
-fn walk_md_files(dir: &Path) -> Vec<std::path::PathBuf> {
-    pasta_common::vault::walk_md_files(dir)
-}
-
 fn cleanup_old_logs() {
     let log_dir = crate::util::log_dir();
     let Ok(entries) = fs::read_dir(&log_dir) else {
@@ -359,13 +291,11 @@ fn cleanup_old_logs() {
     }
 }
 
-fn update_triage_patterns() {
+fn update_triage_patterns(vault: &Vault) {
     use pasta_common::vault::{load_triage_patterns, save_triage_patterns, TriagePattern};
 
-    let vault = Path::new(vault_path());
-    let layout = VaultLayout::new(vault);
-    let tasks_dir = layout.tasks();
-    let mut patterns = load_triage_patterns();
+    let tasks_dir = vault.tasks();
+    let mut patterns = load_triage_patterns(vault);
     let today = Local::now().format("%Y-%m-%d").to_string();
 
     // Decay: reduce hits for patterns not updated in 30+ days
@@ -448,14 +378,12 @@ fn update_triage_patterns() {
         }
     }
 
-    save_triage_patterns(&patterns);
+    save_triage_patterns(vault, &patterns);
 }
 
-fn find_initiatives() -> Vec<(String, String)> {
+fn find_initiatives(vault: &Vault) -> Vec<(String, String)> {
     // Returns (name, description) for each initiative — identified by having a matching subfolder
-    let vault = Path::new(vault_path());
-    let layout = VaultLayout::new(vault);
-    let tasks_dir = layout.tasks();
+    let tasks_dir = vault.tasks();
     let mut initiatives = Vec::new();
     let Ok(entries) = fs::read_dir(&tasks_dir) else {
         return initiatives;
@@ -481,13 +409,11 @@ fn find_initiatives() -> Vec<(String, String)> {
     initiatives
 }
 
-fn route_new_tasks_sync() {
+fn route_new_tasks_sync(vault: &Vault) {
     // Synchronous wrapper — routes tasks using simple keyword matching against initiatives
     // (LanceDB search requires async; for vault-maintenance we use keyword fallback)
-    let vault = Path::new(vault_path());
-    let layout = VaultLayout::new(vault);
-    let tasks_dir = layout.tasks();
-    let initiatives = find_initiatives();
+    let tasks_dir = vault.tasks();
+    let initiatives = find_initiatives(vault);
     if initiatives.is_empty() {
         return;
     }
@@ -523,8 +449,7 @@ fn route_new_tasks_sync() {
         let project = note::value(&content, "project")
             .unwrap_or_default()
             .replace("[[", "")
-            .replace("]]", "")
-            .replace("1. Projects/", "");
+            .replace("]]", "");
 
         // Match by project field first (deterministic), then by keyword similarity
         let matched_initiative = initiatives
@@ -590,11 +515,9 @@ fn match_project_to_initiative(project: &str, initiative: &str) -> bool {
 }
 
 /// Async version using LanceDB embeddings for semantic matching
-pub async fn route_new_tasks_semantic() {
-    let vault = Path::new(vault_path());
-    let layout = VaultLayout::new(vault);
-    let tasks_dir = layout.tasks();
-    let initiatives = find_initiatives();
+pub async fn route_new_tasks_semantic(vault: &Vault) {
+    let tasks_dir = vault.tasks();
+    let initiatives = find_initiatives(vault);
     if initiatives.is_empty() {
         return;
     }

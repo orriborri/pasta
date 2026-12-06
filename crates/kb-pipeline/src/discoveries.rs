@@ -1,14 +1,16 @@
 use std::fs;
-use std::path::Path;
 
 /// Append low-confidence discoveries to today's daily note for user review.
-pub fn surface_discoveries(vault_path: &str, discoveries: &[Discovery]) {
+pub fn surface_discoveries(vault: &pasta_common::vault::Vault, discoveries: &[Discovery]) {
     if discoveries.is_empty() {
         return;
     }
 
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-    let path = Path::new(vault_path).join(format!("0. Inbox/Daily/{today}.md"));
+    // The daily note sits in the Intake, which has no approved JD ID yet.
+    let Some(path) = vault.daily_note(&today) else {
+        return;
+    };
 
     let section = format_discoveries(discoveries);
 

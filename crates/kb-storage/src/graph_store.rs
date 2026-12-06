@@ -239,7 +239,7 @@ impl GraphStore {
         let mut out = self.relations_by_subject(entity)?;
         out.extend(self.relations_by_object(entity)?);
         // Dedup by identity: subject+predicate+object+evidence+derivation.
-        out.sort_by(|a, b| incident_key(a).cmp(&incident_key(b)));
+        out.sort_by_key(incident_key);
         out.dedup_by(|a, b| incident_key(a) == incident_key(b));
         Ok(out)
     }
