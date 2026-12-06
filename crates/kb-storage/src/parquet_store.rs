@@ -420,6 +420,7 @@ const fn source_str(r: &Record) -> &'static str {
         kb_core::Source::Git => "git",
         kb_core::Source::Gdocs => "gdocs",
         kb_core::Source::Calendar => "calendar",
+        kb_core::Source::Files => "files",
         kb_core::Source::Vault => "vault",
     }
 }
@@ -523,6 +524,7 @@ fn parse_source(s: &str) -> Source {
         "git" => Source::Git,
         "gdocs" => Source::Gdocs,
         "calendar" => Source::Calendar,
+        "files" => Source::Files,
         _ => Source::Vault,
     }
 }
@@ -611,5 +613,12 @@ mod tests {
 
         assert_eq!(source_str(&record), "gitlab");
         assert_eq!(parse_source(source_str(&record)), Source::GitLab);
+    }
+
+    /// An unknown source tag reads back as `Vault`, so a new source must be listed here.
+    #[test]
+    fn files_source_string_round_trips() {
+        assert_eq!(Source::Files.to_string(), "files");
+        assert_eq!(parse_source("files"), Source::Files);
     }
 }

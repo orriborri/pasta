@@ -12,6 +12,8 @@ pub enum Source {
     Git,
     Gdocs,
     Calendar,
+    /// Original files under approved JD ID folders on the NAS.
+    Files,
     /// Vault notes, and also assistant captures (URL `assistant:evidence:<id>`),
     /// which are not files. Check the URL before treating a `Vault` record as a file.
     Vault,
@@ -27,6 +29,7 @@ impl std::fmt::Display for Source {
             Self::Git => "git",
             Self::Gdocs => "gdocs",
             Self::Calendar => "calendar",
+            Self::Files => "files",
             Self::Vault => "vault",
         };
         f.write_str(s)

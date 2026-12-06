@@ -125,6 +125,34 @@ fn parse_roles(text: &str) -> Result<HashMap<Role, String>, String> {
     Ok(holders)
 }
 
+/// The JD IDs whose state is `approved` in a registry's JSON text, in registry
+/// order. Proposed, management and other states are left out.
+fn parse_approved(text: &str) -> Result<Vec<String>, String> {
+    #[derive(serde::Deserialize)]
+    struct Registry {
+        entries: Vec<Entry>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Entry {
+        jd_id: String,
+        #[serde(default)]
+        state: Option<String>,
+    }
+
+    let registry: Registry =
+        serde_json::from_str(text).map_err(|e| format!("not a JDex registry: {e}"))?;
+    let mut ids = Vec::new();
+    for entry in registry.entries {
+        if !is_jd_id(&entry.jd_id) {
+            return Err(format!("not a JD ID: {}", entry.jd_id));
+        }
+        if entry.state.as_deref() == Some("approved") {
+            ids.push(entry.jd_id);
+        }
+    }
+    Ok(ids)
+}
+
 /// Why a JD lookup could not give one answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JdError {
@@ -350,6 +378,22 @@ impl Vault {
             self.warn_once(name, &format!("vault directory missing: {name}"));
         }
         path
+    }
+
+    /// The JD IDs the JDex registry marks `approved`, in registry order. The
+    /// registry is read on each call.
+    ///
+    /// # Errors
+    /// Returns [`RoleError::Registry`] when the registry is missing, unreadable
+    /// or not a valid registry.
+    pub fn approved_jd_ids(&self) -> Result<Vec<String>, RoleError> {
+        let path = self.root.join(REGISTRY_FILE);
+        let registry_error = |reason: String| RoleError::Registry {
+            path: path.clone(),
+            reason,
+        };
+        let text = fs::read_to_string(&path).map_err(|e| registry_error(e.to_string()))?;
+        parse_approved(&text).map_err(registry_error)
     }
 
     /// The folder of the JD ID that the JDex registry gives `role`. The
@@ -1274,6 +1318,38 @@ mod tests {
     fn registry_roles_reject_empty_and_entryless_input() {
         assert!(parse_roles("").is_err());
         assert!(parse_roles("{\"other\": []}").is_err());
+    }
+
+    #[test]
+    fn approved_ids_keep_only_approved_entries_in_registry_order() {
+        let text = r#"{"entries":[
+            {"jd_id":"41.13","label":"Training","state":"approved"},
+            {"jd_id":"41.14","label":"Pilot","state":"proposed"},
+            {"jd_id":"00.01","label":"Intake","state":"management","role":"intake"},
+            {"jd_id":"42.01","label":"Other","state":"approved-later"},
+            {"jd_id":"42.02","label":"Last","state":"approved"}
+        ]}"#;
+        assert_eq!(parse_approved(text).unwrap(), ["41.13", "42.02"]);
+    }
+
+    #[test]
+    fn approved_ids_accept_crlf_and_ignore_look_alike_keys() {
+        let text = "{\r\n  \"entries\": [\r\n    {\"jd_id\": \"41.13\", \"jd_id_note\": \"41.99\",\r\n     \"state\": \"approved\", \"state_note\": \"proposed\"}\r\n  ]\r\n}";
+        assert_eq!(parse_approved(text).unwrap(), ["41.13"]);
+    }
+
+    #[test]
+    fn approved_ids_reject_empty_entryless_and_malformed_input() {
+        assert!(parse_approved("").is_err());
+        assert!(parse_approved("{\"other\": []}").is_err());
+        assert!(parse_approved(r#"{"entries":[{"jd_id":"41.1","state":"approved"}]}"#).is_err());
+    }
+
+    #[test]
+    fn approved_ids_without_a_registry_file_is_an_error() {
+        let scratch = ScratchDir::new("approved_no_registry");
+        let error = Vault::new(scratch.path()).approved_jd_ids().unwrap_err();
+        assert!(matches!(error, RoleError::Registry { .. }));
     }
 
     #[test]
