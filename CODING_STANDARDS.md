@@ -10,3 +10,5 @@ Judgement calls the reviewer enforces. Mechanical rules live in CI (`cargo fmt`,
 - **Secrets never print.** A type holding an API key, token or password implements `Debug` by hand and redacts the secret; it never derives `Debug`.
 - **Tests stay off real data.** Tests use temporary directories and fake or local adapters. They never read the user's config or data directory, and never reach a network service.
 - **Replacements keep implicit duties.** When code replaces older code (a refactor, a new helper, an in-place clear instead of a delete), the PR checks what the old code did as a side effect, such as upgrading an on-disk schema, creating directories or ordering writes, and keeps or deliberately drops each one.
+- **Reads stay read-only.** A query path never creates or writes files, directories or databases. Pasta runs on read-only NAS mounts, so open writable stores lazily, only on paths that write.
+- **No new full scans.** A change that makes a hot path (search, MCP queries, sync) read the Parquet corpus more often than before says so in the PR body with a reason.

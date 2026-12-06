@@ -1,4 +1,5 @@
 pub mod calendar;
+pub mod fetcher;
 pub mod gdocs;
 pub mod git;
 pub mod gitlab;

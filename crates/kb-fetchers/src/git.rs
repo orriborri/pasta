@@ -1,3 +1,4 @@
+use crate::fetcher::{ready_fetch, FetchFuture, Fetcher};
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use kb_core::{Kind, Record, Source, SyncState};
@@ -72,6 +73,12 @@ impl GitFetcher {
 
         info!(total = records.len(), "git fetch complete");
         Ok(records)
+    }
+}
+
+impl Fetcher for GitFetcher {
+    fn fetch<'a>(&'a self, state: &'a SyncState) -> FetchFuture<'a> {
+        ready_fetch(Self::fetch(self, state))
     }
 }
 
