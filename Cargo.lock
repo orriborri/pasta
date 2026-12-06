@@ -2870,6 +2870,7 @@ dependencies = [
  "kb-pipeline",
  "kb-storage",
  "pasta-assistant",
+ "pasta-common",
  "schemars 1.2.1",
  "serde",
  "tokio",

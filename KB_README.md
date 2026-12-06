@@ -74,6 +74,8 @@ internal_domains = ["@readpeak.com"]
 internal_slack = true
 ```
 
+Set `PASTA_CONFIG` to a path to read config from that file instead of `~/.pasta/config.toml`. An empty value is ignored. Config is read once per process, so set the variable before starting Pasta. Tests use this to read a temporary config file and never touch the real one.
+
 ## Commands
 
 | Command | Description |

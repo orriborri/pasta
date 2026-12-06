@@ -118,6 +118,8 @@ mod command_contract {
     }
     impl Harness {
         fn new(mode: &str) -> Self {
+            // The fetcher reads [gog] config, so keep it off the real config file.
+            pasta_common::test_util::use_temp_config();
             let directory = std::env::temp_dir().join(format!(
                 "pasta-gmail-{}-{}",
                 std::process::id(),

@@ -4,9 +4,13 @@
 //! 1. Backfill calls kb_sync::run directly (no subprocess)
 //! 2. Success/failure is properly reported to the client
 
+// Every test here calls kb_sync::run, which reads config: point it at a temp file.
+use pasta_common::test_util::use_temp_config;
+
 // Test 1: Backfill should call kb_sync::run, not spawn a subprocess
 #[tokio::test]
 async fn backfill_uses_kb_sync_library_directly() {
+    use_temp_config();
     // Compile-time proof that kb_sync::run is the in-process entry point (no
     // subprocess). Referencing the fn item avoids spawning a real fetch here.
     let _run = kb_sync::run;
@@ -15,6 +19,7 @@ async fn backfill_uses_kb_sync_library_directly() {
 // Test 2: When kb_sync::run succeeds, the backend reports success
 #[tokio::test]
 async fn backfill_reports_real_success() {
+    use_temp_config();
     // The implementation in commands.rs already handles this:
     // match kb_sync::run(sources, std::sync::Arc::new(kb_storage::Embedder::Ollama)).await {
     //     Ok(n) => tx.send(Event::Flash { message: format!("kb sync complete: {n} records") }),
@@ -22,7 +27,8 @@ async fn backfill_reports_real_success() {
     // }
     // This test verifies the success path compiles correctly
 
-    let sources = &["slack"];
+    // No sources: nothing is fetched, so no network service is contacted.
+    let sources: &[&str] = &[];
     match kb_sync::run(sources, std::sync::Arc::new(kb_storage::Embedder::Ollama)).await {
         Ok(_n) => {
             // Success - the Flash message would be: "kb sync complete: {n} records"
@@ -37,6 +43,7 @@ async fn backfill_reports_real_success() {
 // Test 3: When kb_sync::run fails, the backend reports the failure
 #[tokio::test]
 async fn backfill_reports_real_failure() {
+    use_temp_config();
     // The implementation handles errors via:
     // Err(e) => tx.send(Event::Flash { message: format!("kb sync failed: {e}") })
     // This verifies the error type is compatible
@@ -58,6 +65,7 @@ async fn backfill_reports_real_failure() {
 // Test 4: Library errors are captured and reported via Flash
 #[tokio::test]
 async fn backfill_handles_library_error_gracefully() {
+    use_temp_config();
     // This test verifies the error handling pattern in commands.rs
     // The actual error handling is tested by backfill_reports_real_failure
     // Here we just verify the error type can be formatted for the Flash message

@@ -7,10 +7,12 @@
 
 use kb_core::KbConfig;
 use pasta_common::config;
+use pasta_common::test_util::use_temp_config;
 
 // Test 1: When [kb] data_dir is set, kb_config() should use it
 #[test]
 fn kb_config_uses_configured_data_dir() {
+    use_temp_config();
     // The implementation in backend/src/kb_search.rs (kb_config function)
     // reads from config.kb.data_dir and uses it in KbConfig
     // This test verifies the config can be read and data_dir is honored
@@ -49,6 +51,7 @@ fn kb_config_uses_configured_data_dir() {
 // Test 2: When data_dir is empty, all calls use the same default
 #[test]
 fn kb_config_uses_same_default_when_unspecified() {
+    use_temp_config();
     // All KbConfig::default() calls should produce the same result
     // The fix is to use kb_config() which checks the config first
 
@@ -69,6 +72,7 @@ fn kb_config_uses_same_default_when_unspecified() {
 // Test 3: Exactly one place constructs KbConfig (in pasta_common or kb_search)
 #[test]
 fn single_kb_config_resolution_site() {
+    use_temp_config();
     // The kb_config() function in backend/src/kb_search.rs is the single resolution site
     // It reads from config.kb.data_dir and constructs KbConfig
 
@@ -101,6 +105,7 @@ fn single_kb_config_resolution_site() {
 // Test 4: kb_config() should be exported so other crates can use it
 #[test]
 fn kb_config_exported_for_reuse() {
+    use_temp_config();
     // The kb_config() function in backend/src/kb_search.rs is pub(crate)
     // It should be moved to pasta_common or re-exported for reuse
 
@@ -123,4 +128,15 @@ fn kb_config_exported_for_reuse() {
 
     // Verify it works
     assert!(!config.data_dir.as_os_str().is_empty());
+}
+
+// Test 5: config reads are redirected to the temporary config and its data dir
+#[test]
+fn temp_config_keeps_kb_data_dir_out_of_the_home_directory() {
+    let config_file = use_temp_config();
+    assert_eq!(config::config_path(), config_file);
+    assert!(config_file.starts_with(std::env::temp_dir()));
+    assert!(config::kb_config()
+        .data_dir
+        .starts_with(std::env::temp_dir()));
 }

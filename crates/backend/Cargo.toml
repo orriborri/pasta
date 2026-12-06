@@ -26,3 +26,4 @@ libc = "0.2"
 
 [dev-dependencies]
 toml = { workspace = true }
+pasta-common = { path = "../common", features = ["test-util"] }
