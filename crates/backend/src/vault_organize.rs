@@ -9,8 +9,9 @@ use std::fs;
 use std::path::Path;
 
 use kb_core::Record;
-use kb_storage::ParquetStore;
+use kb_storage::{Embedder, ParquetStore};
 use pasta_common::vault::Vault;
+use std::sync::Arc;
 
 /// One daily activity entry: (source, summary, backlinks).
 type ActivityItem = (String, String, Vec<String>);
@@ -57,7 +58,7 @@ fn daily_candidates(records: &[Record], today: NaiveDate) -> Vec<(String, String
 /// # Errors
 /// Returns an error when the `journal` role has no usable folder, or the daily
 /// note cannot be written.
-pub async fn generate_daily(vault: &Vault) -> Result<()> {
+pub async fn generate_daily(vault: &Vault, embedder: Arc<Embedder>) -> Result<()> {
     let today = Local::now().format("%Y-%m-%d").to_string();
     let today_date = Local::now().date_naive();
     let daily_path = vault.daily_note(&today)?;
@@ -70,7 +71,7 @@ pub async fn generate_daily(vault: &Vault) -> Result<()> {
     for (src, summary) in daily_candidates(&records, today_date) {
         // Related vault notes as backlinks, via kb-engine search.
         let backlinks: Vec<String> =
-            crate::kb_search::search(&summary, Some("vault"), None, None, 3)
+            crate::kb_search::search(embedder.clone(), &summary, Some("vault"), None, None, 3)
                 .await
                 .unwrap_or_default()
                 .iter()
@@ -230,7 +231,10 @@ mod tests {
         )
         .unwrap();
 
-        let err = generate_daily(&Vault::new(&dir)).await.unwrap_err();
+        let embedder = Arc::new(Embedder::Ollama);
+        let err = generate_daily(&Vault::new(&dir), embedder)
+            .await
+            .unwrap_err();
         let _ = std::fs::remove_dir_all(&dir);
 
         assert!(err.to_string().contains("`journal` role"), "{err}");

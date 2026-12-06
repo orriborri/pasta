@@ -1,8 +1,10 @@
 use chrono::{Local, NaiveDate};
 use std::fs;
+use std::sync::Arc;
 
 use std::path::PathBuf;
 
+use kb_storage::Embedder;
 use pasta_common::note;
 use pasta_common::vault::Vault;
 
@@ -551,7 +553,7 @@ fn match_project_to_initiative(project: &str, initiative: &str) -> bool {
 }
 
 /// Async version using LanceDB embeddings for semantic matching
-pub async fn route_new_tasks_semantic(vault: &Vault) {
+pub async fn route_new_tasks_semantic(vault: &Vault, embedder: Arc<Embedder>) {
     let Some(tasks_dir) = tasks_dir_or_log(vault, "route new tasks") else {
         return;
     };
@@ -589,10 +591,13 @@ pub async fn route_new_tasks_semantic(vault: &Vault) {
         let title = note::value(&content, "title").unwrap_or_else(|| stem.clone());
 
         // Search kb-engine for closest initiative
-        let results = match crate::kb_search::search(&title, Some("vault"), None, None, 3).await {
-            Ok(r) => r,
-            Err(_) => continue,
-        };
+        let results =
+            match crate::kb_search::search(embedder.clone(), &title, Some("vault"), None, None, 3)
+                .await
+            {
+                Ok(r) => r,
+                Err(_) => continue,
+            };
 
         // Find best matching initiative from results
         let matched = results.iter().find_map(|r| {

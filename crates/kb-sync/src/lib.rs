@@ -1,11 +1,12 @@
 use anyhow::Result;
 use chrono::Local;
 use kb_core::{Record, Source, SyncState};
-use kb_storage::{embedder, ParquetStore, TextIndex, VectorStore};
+use kb_storage::{Embedder, ParquetStore, TextIndex, VectorStore};
 use pasta_common::vault::Vault;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tracing::info;
 
 /// Sources that can be synced.
@@ -139,26 +140,37 @@ async fn fetch_outcome_with_lookback(sources: &[&str], lookback_days: i64) -> Re
 ///
 /// # Errors
 /// Returns error if embedding, pipeline, or storage fails.
-pub async fn index(records: Vec<Record>) -> Result<usize> {
-    index_with_vault_writes(records, pasta_common::config::get().kb.write_vault_metadata).await
+pub async fn index(records: Vec<Record>, embedder: Arc<Embedder>) -> Result<usize> {
+    index_with_vault_writes(
+        records,
+        pasta_common::config::get().kb.write_vault_metadata,
+        embedder,
+    )
+    .await
 }
 
 /// Index retained captures with no entity or discovery writes to the vault.
 /// # Errors
 /// Returns errors if the configured store or any index cannot be read/written.
-pub async fn sync_assistant_captures() -> Result<usize> {
+pub async fn sync_assistant_captures(embedder: Arc<Embedder>) -> Result<usize> {
     let path = std::env::var_os("PASTA_ASSISTANT_DATABASE")
         .ok_or_else(|| anyhow::anyhow!("PASTA_ASSISTANT_DATABASE is required"))?;
-    index_with_vault_writes(kb_fetchers::assistant::fetch(Path::new(&path))?, false).await
+    index_with_vault_writes(
+        kb_fetchers::assistant::fetch(Path::new(&path))?,
+        false,
+        embedder,
+    )
+    .await
 }
 
 /// Rebuild Gmail search projections from verified local originals, without provider calls.
 /// # Errors
 /// Returns errors for missing/corrupt evidence or failed index writes.
-pub async fn sync_gmail_evidence() -> Result<usize> {
+pub async fn sync_gmail_evidence(embedder: Arc<Embedder>) -> Result<usize> {
     index_with_vault_writes(
         kb_fetchers::gmail::GmailFetcher::new().retained_records()?,
         false,
+        embedder,
     )
     .await
 }
@@ -166,6 +178,7 @@ pub async fn sync_gmail_evidence() -> Result<usize> {
 async fn index_with_vault_writes(
     records: Vec<Record>,
     write_vault_metadata: bool,
+    embedder: Arc<Embedder>,
 ) -> Result<usize> {
     let config = pasta_common::config::kb_config();
     let parquet = ParquetStore::new(&config);
@@ -218,14 +231,13 @@ async fn index_with_vault_writes(
     info!(changed = records.len(), "records after hash filter");
 
     complete_indexing(&state, &records, async {
-        embedder::init().await?;
-        state.lock_model(embedder::model_name())?;
+        state.lock_model(embedder.model_name())?;
         let text_index = TextIndex::open(&config)?;
         text_index.remove_ids(&retired_ids)?;
         text_index.upsert(&records)?;
-        let vector = VectorStore::new(&config);
+        let vector = VectorStore::new(&config, Arc::clone(&embedder));
         vector.remove_ids(&retired_ids).await?;
-        embed_and_upsert(&vector, &records).await?;
+        embed_and_upsert(&vector, &embedder, &records).await?;
         let graph = kb_storage::GraphStore::open(&config)?;
         let relations = kb_pipeline::relations_from_records(&records);
         graph.replace_records(&retired, &[])?;
@@ -256,15 +268,15 @@ async fn complete_indexing(
 ///
 /// # Errors
 /// Returns error if fetching or indexing fails.
-pub async fn run(sources: &[&str]) -> Result<usize> {
+pub async fn run(sources: &[&str], embedder: Arc<Embedder>) -> Result<usize> {
     if sources == ["gmail-evidence"] {
-        return sync_gmail_evidence().await;
+        return sync_gmail_evidence(embedder).await;
     }
     if sources == ["assistant"] {
-        return sync_assistant_captures().await;
+        return sync_assistant_captures(embedder).await;
     }
     let records = fetch_with_lookback(sources, 30).await?;
-    index(records).await
+    index(records, embedder).await
 }
 
 /// Write all `.feeds/` markdown files from fetched records, grouped by source.
@@ -556,7 +568,11 @@ fn format_calendar_feed(records: &[&Record]) -> String {
     body
 }
 
-async fn embed_and_upsert(vector: &VectorStore, records: &[Record]) -> Result<()> {
+async fn embed_and_upsert(
+    vector: &VectorStore,
+    embedder: &Embedder,
+    records: &[Record],
+) -> Result<()> {
     for (i, chunk) in records.chunks(50).enumerate() {
         let texts: Vec<String> = chunk
             .iter()
@@ -578,7 +594,7 @@ async fn embed_and_upsert(vector: &VectorStore, records: &[Record]) -> Result<()
             .collect();
         let urls: Vec<String> = chunk.iter().map(|r| r.url.clone()).collect();
 
-        let embeddings = embedder::embed_batch(&texts).await?;
+        let embeddings = embedder.embed_batch(&texts).await?;
         vector
             .upsert(
                 &ids,

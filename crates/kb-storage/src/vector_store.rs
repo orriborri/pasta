@@ -8,12 +8,13 @@ use lancedb::connect;
 use lancedb::query::{ExecutableQuery, QueryBase};
 use std::sync::Arc;
 
-use crate::embedder;
+use crate::embedder::Embedder;
 
 const TABLE_NAME: &str = "records";
 
 pub struct VectorStore {
     db_path: String,
+    embedder: Arc<Embedder>,
 }
 
 /// A search result from the vector store.
@@ -29,9 +30,10 @@ pub struct VectorResult {
 
 impl VectorStore {
     #[must_use]
-    pub fn new(config: &KbConfig) -> Self {
+    pub fn new(config: &KbConfig, embedder: Arc<Embedder>) -> Self {
         Self {
             db_path: config.vectors_dir().to_string_lossy().to_string(),
+            embedder,
         }
     }
 
@@ -54,7 +56,7 @@ impl VectorStore {
             return Ok(());
         }
 
-        let dims = i32::try_from(embedder::dims()).context("embedding dims exceed i32")?;
+        let dims = i32::try_from(self.embedder.dims()).context("embedding dims exceed i32")?;
         let db = connect(&self.db_path).execute().await?;
 
         let schema = Arc::new(Schema::new(vec![
@@ -155,7 +157,7 @@ impl VectorStore {
     /// # Errors
     /// Returns error if the query cannot be embedded or the `LanceDB` search fails.
     pub async fn search(&self, query: &str, limit: usize) -> Result<Vec<VectorResult>> {
-        let qv = embedder::embed(query).await.context("embed query")?;
+        let qv = self.embedder.embed(query).await.context("embed query")?;
         let db = connect(&self.db_path).execute().await?;
         let table = db.open_table(TABLE_NAME).execute().await?;
 
@@ -204,5 +206,52 @@ impl VectorStore {
             }
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::embedder::Embedder;
+
+    fn record(id: &str, content: &str) -> (String, String, String, String, String, String) {
+        (
+            id.to_string(),
+            content.to_string(),
+            "test".to_string(),
+            String::new(),
+            "2026-01-01 00:00".to_string(),
+            String::new(),
+        )
+    }
+
+    #[tokio::test]
+    async fn search_ranks_exact_text_first_using_offline_fake_embedder() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = KbConfig {
+            data_dir: dir.path().to_path_buf(),
+        };
+        let embedder = Arc::new(Embedder::fake(16));
+        let store = VectorStore::new(&config, Arc::clone(&embedder));
+
+        let rows = [
+            record("a", "alpha meeting notes"),
+            record("b", "quarterly budget review"),
+            record("c", "deploy pipeline failure"),
+        ];
+        let texts: Vec<String> = rows.iter().map(|r| r.1.clone()).collect();
+        let embeddings = embedder.embed_batch(&texts).await.unwrap();
+        let ids: Vec<String> = rows.iter().map(|r| r.0.clone()).collect();
+        let sources: Vec<String> = rows.iter().map(|r| r.2.clone()).collect();
+        let titles: Vec<String> = rows.iter().map(|r| r.3.clone()).collect();
+        let created: Vec<String> = rows.iter().map(|r| r.4.clone()).collect();
+        let urls: Vec<String> = rows.iter().map(|r| r.5.clone()).collect();
+        store
+            .upsert(&ids, &texts, &sources, &titles, &created, &urls, embeddings)
+            .await
+            .unwrap();
+
+        let hits = store.search("quarterly budget review", 3).await.unwrap();
+        assert_eq!(hits.first().map(|h| h.id.as_str()), Some("b"));
     }
 }

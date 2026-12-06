@@ -1,7 +1,9 @@
 use anyhow::Result;
 use kb_core::KbConfig;
 use std::collections::HashMap;
+use std::sync::Arc;
 
+use crate::embedder::Embedder;
 use crate::text_index::TextIndex;
 use crate::vector_store::VectorStore;
 
@@ -26,10 +28,11 @@ const K: f32 = 60.0;
 #[allow(clippy::cast_precision_loss)]
 pub async fn hybrid_search(
     config: &KbConfig,
+    embedder: Arc<Embedder>,
     query: &str,
     limit: usize,
 ) -> Result<Vec<SearchResult>> {
-    let vector_store = VectorStore::new(config);
+    let vector_store = VectorStore::new(config, embedder);
     let text_index = TextIndex::open(config)?;
 
     // Run both searches

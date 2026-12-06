@@ -4,7 +4,9 @@
 //! participant filters are applied pre-limit (over-fetch then filter) since
 //! `hybrid_search` itself takes no filter arguments.
 
-use kb_storage::{embedder, hybrid_search};
+use std::sync::Arc;
+
+use kb_storage::{hybrid_search, Embedder};
 use pasta_common::ipc::SearchResultItem;
 
 /// Search kb-engine, mapping hits to the TUI's `SearchResultItem`.
@@ -12,18 +14,18 @@ use pasta_common::ipc::SearchResultItem;
 /// # Errors
 /// Returns an error if the embedder cannot initialize or the hybrid search fails.
 pub async fn search(
+    embedder: Arc<Embedder>,
     query: &str,
     source: Option<&str>,
     participant: Option<&str>,
     after: Option<&str>,
     limit: usize,
 ) -> anyhow::Result<Vec<SearchResultItem>> {
-    embedder::init().await?;
     let cfg = pasta_common::config::kb_config();
 
     // Over-fetch so post-filtering still yields up to `limit` results.
     let overfetch = limit.saturating_mul(3).max(limit);
-    let hits = hybrid_search(&cfg, query, overfetch).await?;
+    let hits = hybrid_search(&cfg, embedder, query, overfetch).await?;
 
     let participant_lc = participant.map(str::to_lowercase);
     let items = hits

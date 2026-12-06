@@ -1,4 +1,6 @@
+use kb_storage::Embedder;
 use pasta_common::ipc::Event;
+use std::sync::Arc;
 
 use crate::state::EventTx;
 use crate::util::log;
@@ -6,7 +8,7 @@ use crate::util::log;
 /// Run a complete fetch cycle: fetch via kb-fetchers, write `.feeds/` markdown,
 /// index into search stores, and generate the daily note. Called by both the
 /// scheduler and the ForceFetch command.
-pub async fn run(event_tx: Option<EventTx>) {
+pub async fn run(event_tx: Option<EventTx>, embedder: Arc<Embedder>) {
     let sources = &["gmail", "linear", "gitlab", "calendar", "slack", "vault"];
 
     // Fetch records using kb-fetchers (single pass) with timeout
@@ -36,14 +38,17 @@ pub async fn run(event_tx: Option<EventTx>) {
     }
 
     // Generate daily note
-    if let Err(e) =
-        crate::vault_organize::generate_daily(&pasta_common::vault::Vault::from_config()).await
+    if let Err(e) = crate::vault_organize::generate_daily(
+        &pasta_common::vault::Vault::from_config(),
+        embedder.clone(),
+    )
+    .await
     {
         tracing::warn!("daily note generation failed: {e}");
     }
 
     // Index into search stores (pipeline → Parquet/Tantivy/LanceDB)
-    match kb_sync::index(outcome.records).await {
+    match kb_sync::index(outcome.records, embedder).await {
         Ok(0) => log("kb-sync", "no new records"),
         Ok(n) => log("kb-sync", &format!("synced {n} records")),
         Err(e) => tracing::warn!("kb-sync indexing failed: {e}"),

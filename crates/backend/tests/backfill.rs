@@ -16,14 +16,14 @@ async fn backfill_uses_kb_sync_library_directly() {
 #[tokio::test]
 async fn backfill_reports_real_success() {
     // The implementation in commands.rs already handles this:
-    // match kb_sync::run(sources).await {
+    // match kb_sync::run(sources, std::sync::Arc::new(kb_storage::Embedder::Ollama)).await {
     //     Ok(n) => tx.send(Event::Flash { message: format!("kb sync complete: {n} records") }),
     //     Err(e) => tx.send(Event::Flash { message: format!("kb sync failed: {e}") }),
     // }
     // This test verifies the success path compiles correctly
 
     let sources = &["slack"];
-    match kb_sync::run(sources).await {
+    match kb_sync::run(sources, std::sync::Arc::new(kb_storage::Embedder::Ollama)).await {
         Ok(_n) => {
             // Success - the Flash message would be: "kb sync complete: {n} records"
         }
@@ -42,7 +42,7 @@ async fn backfill_reports_real_failure() {
     // This verifies the error type is compatible
 
     let sources = &["nonexistent_source"];
-    let result = kb_sync::run(sources).await;
+    let result = kb_sync::run(sources, std::sync::Arc::new(kb_storage::Embedder::Ollama)).await;
 
     // Even with invalid sources, kb_sync::run should return Ok(0) not an error
     // because fetchers skip unknown sources gracefully
@@ -63,7 +63,7 @@ async fn backfill_handles_library_error_gracefully() {
     // Here we just verify the error type can be formatted for the Flash message
 
     let sources = &[];
-    let result = kb_sync::run(sources).await;
+    let result = kb_sync::run(sources, std::sync::Arc::new(kb_storage::Embedder::Ollama)).await;
 
     // Empty sources should return Ok(0)
     match result {

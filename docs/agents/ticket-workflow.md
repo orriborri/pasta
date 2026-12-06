@@ -18,9 +18,9 @@ How an agent implements one GitHub ticket in this repo.
 
 ## Searching
 
-Search with `rg` (ripgrep). It skips `target/` and other ignored files. Use `-w` for whole words, so `rg -wi para` doesn't match "parameter".
+Search with `rg` (ripgrep). It skips `target/` and other ignored files. Use `-w` for whole words, so `rg -wi para` doesn't match "parameter". For terms containing `/` or other punctuation, such as a path like `Tasks/`, `-w` never matches; use `rg -F` instead.
 
-After deleting or renaming anything, `rg -w` for each old name and term. Update or remove every hit in code, comments, doc comments, tests and `docs/`. Leave dated historical records alone: `.kiro/specs/`, `openspec/changes/`, and evidence files.
+After deleting or renaming anything, `rg -w` for each old name and term. Update or remove every hit in code, comments, doc comments, tests, `docs/`, `openspec/specs/` (the live specs), `llm-wiki/`, `start.sh`, and the agent skills and their evals under `agent/skills/` (these are instructions users' agents follow). Leave dated history alone: `.kiro/`, `openspec/changes/`, and evidence files.
 
 ## When the brief doesn't match the code
 
