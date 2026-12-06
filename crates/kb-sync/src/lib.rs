@@ -191,11 +191,11 @@ async fn index_with_vault_writes(
     // Revisit durable records on every cycle, even when fetch returns no new
     // records. Hashes describe completed indexes, never merely attempted writes.
     let state = SyncState::open(&config)?;
-    let vault_root_exists = vault.root().exists();
+    let mounted_vault_root = vault.root().exists().then(|| vault.root());
     let current: Vec<_> = parquet
         .read_current()?
         .into_iter()
-        .filter(|record| !is_removed_vault_note(record, vault_root_exists))
+        .filter(|record| !is_removed_vault_note(record, mounted_vault_root))
         .collect();
     let active_ids: std::collections::HashSet<_> =
         current.iter().map(|record| record.id.clone()).collect();
@@ -228,13 +228,18 @@ async fn index_with_vault_writes(
         .await
 }
 
-/// A vault note whose file has been deleted. Nothing is retired while the
-/// vault root itself is missing (for example an unmounted drive).
-fn is_removed_vault_note(record: &Record, vault_root_exists: bool) -> bool {
+/// A vault note whose file has been deleted. Only records whose URL is a file
+/// under the vault root count: assistant captures are also `Source::Vault` but
+/// have no file. Nothing is retired while the vault root is missing (for
+/// example an unmounted drive), or when the file's existence cannot be checked.
+fn is_removed_vault_note(record: &Record, mounted_vault_root: Option<&Path>) -> bool {
+    let Some(root) = mounted_vault_root else {
+        return false;
+    };
+    let path = Path::new(&record.url);
     record.source == Source::Vault
-        && vault_root_exists
-        && !record.url.is_empty()
-        && !Path::new(&record.url).exists()
+        && path.starts_with(root)
+        && matches!(path.try_exists(), Ok(false))
 }
 
 /// Convenience: fetch + index in one call (full lookback for CLI use).
@@ -544,6 +549,61 @@ fn format_calendar_feed(records: &[&Record]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn vault_record(url: &str) -> Record {
+        let now = chrono::Utc::now();
+        Record {
+            id: Record::make_id(Source::Vault, url),
+            source: Source::Vault,
+            kind: kb_core::Kind::Doc,
+            title: String::new(),
+            content: "body".into(),
+            author: String::new(),
+            participants: vec![],
+            created_at: now,
+            updated_at: now,
+            url: url.into(),
+            thread_id: String::new(),
+            entities: vec![],
+            tags: vec![],
+        }
+    }
+
+    #[test]
+    fn only_vault_files_missing_under_a_mounted_root_are_removed() {
+        let vault = tempfile::tempdir().unwrap();
+        let present = vault.path().join("present.md");
+        fs::write(&present, "body").unwrap();
+        let missing = vault.path().join("missing.md");
+        let root = Some(vault.path());
+
+        assert!(is_removed_vault_note(
+            &vault_record(&missing.to_string_lossy()),
+            root
+        ));
+        assert!(!is_removed_vault_note(
+            &vault_record(&present.to_string_lossy()),
+            root
+        ));
+        // Assistant captures are Source::Vault but have no file.
+        assert!(!is_removed_vault_note(
+            &vault_record("assistant:evidence:42"),
+            root
+        ));
+        // A file outside the configured vault is not this vault's to retire.
+        assert!(!is_removed_vault_note(
+            &vault_record("/elsewhere/missing.md"),
+            root
+        ));
+        // An unmounted vault retires nothing.
+        assert!(!is_removed_vault_note(
+            &vault_record(&missing.to_string_lossy()),
+            None
+        ));
+        let mut slack = vault_record(&missing.to_string_lossy());
+        slack.source = Source::Slack;
+        assert!(!is_removed_vault_note(&slack, root));
+    }
 
     #[test]
     fn failed_raw_write_does_not_commit_fetch_cursor() {

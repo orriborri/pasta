@@ -306,7 +306,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unchanged_records_are_not_reindexed() {
+    async fn unchanged_records_are_not_re_embedded() {
         let dir = tempfile::tempdir().unwrap();
         let config = KbConfig {
             data_dir: dir.path().to_path_buf(),
@@ -317,10 +317,13 @@ mod tests {
         let first = vec![record("slack-a", "alpha"), record("slack-b", "beta")];
 
         assert_eq!(indexer.sync(&first, &[]).await.unwrap(), 2);
+        assert_eq!(embedder.embedded_texts(), 2);
         assert_eq!(indexer.sync(&first, &[]).await.unwrap(), 0);
+        assert_eq!(embedder.embedded_texts(), 2);
 
         let edited = vec![record("slack-a", "alpha, edited"), first[1].clone()];
         assert_eq!(indexer.sync(&edited, &[]).await.unwrap(), 1);
+        assert_eq!(embedder.embedded_texts(), 3);
     }
 
     #[tokio::test]
