@@ -19,3 +19,4 @@ Judgement calls the reviewer enforces. Mechanical rules live in CI (`cargo fmt`,
 - **Format changes keep a fixture.** Before changing code that writes an on-disk format, save a file written by the current code under the crate's `fixtures/` and add a test that the new code reads it. Where the files are immutable, also test that the new code rewrites it byte for byte.
 - **A failed read is not an empty file.** Code that reads a file and later writes it back never turns a read error into an empty value (`unwrap_or_default`, `.ok()`, `if let Ok`). Only `NotFound` may mean "start empty"; any other error stops the write and is reported with the path.
 - **Local test servers bypass proxies.** An HTTP client built in a test to talk to a local listener calls `.no_proxy()`, so the test passes whether or not `HTTP_PROXY` is set.
+- **Secrets stay out of URLs.** Send API keys and tokens in headers, not query parameters. HTTP errors and logs print URLs.
