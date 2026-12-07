@@ -7,6 +7,7 @@ pkgs.mkShell {
     openssl
     ollama
     mold          # fast linker; wired via .cargo/config.toml rustflags
+    rustfmt       # `cargo fmt`; no rustup on this machine
   ];
 
   PROTOC = "${pkgs.protobuf}/bin/protoc";
