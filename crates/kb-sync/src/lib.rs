@@ -169,13 +169,8 @@ async fn index_with_vault_writes(
     // Revisit durable records on every cycle, even when fetch returns no new
     // records. Hashes describe completed indexes, never merely attempted writes.
     let state = SyncState::open(&config)?;
-    let mounted_vault_root = vault.root().exists().then(|| vault.root());
     let corpus = parquet.snapshot()?;
-    let current: Vec<_> = corpus
-        .current(None, None)
-        .into_iter()
-        .filter(|record| !is_removed_vault_note(record, mounted_vault_root))
-        .collect();
+    let current = indexable_records(corpus.current(None, None), &vault);
     let active_ids: std::collections::HashSet<_> =
         current.iter().map(|record| record.id.clone()).collect();
     let retired = corpus.retired(&active_ids);
@@ -201,6 +196,16 @@ async fn index_with_vault_writes(
     Indexer::new(embedder, &text, &vector, &graph, &state)
         .sync(&all_records, &retired)
         .await
+}
+
+/// The current records that sync and rebuild index: every record except a vault
+/// note whose file has gone.
+fn indexable_records(current: Vec<Record>, vault: &Vault) -> Vec<Record> {
+    let mounted_vault_root = vault.root().exists().then(|| vault.root());
+    current
+        .into_iter()
+        .filter(|record| !is_removed_vault_note(record, mounted_vault_root))
+        .collect()
 }
 
 /// A vault note whose file has been deleted. Only `Source::Vault` records whose
@@ -249,36 +254,47 @@ pub async fn run(sources: &[&str], embedder: Arc<Embedder>) -> Result<usize> {
 /// Rebuild the derived indexes from the records stored in Parquet.
 ///
 /// Used by `kb reindex`, `kb reprocess` and `kb graph-rebuild`. Evidence is
-/// prepared once, here. When Parquet holds no records, nothing is written and
-/// the report is all zeros.
+/// prepared once, here. Vault notes whose file has gone are left out, as sync
+/// leaves them out. When Parquet holds no records, nothing is written and the
+/// report is all zeros.
 ///
 /// # Errors
 /// Returns error if the records cannot be read or any index write fails.
 pub async fn rebuild(scope: RebuildScope, embedder: Arc<Embedder>) -> Result<RebuildReport> {
     let config = pasta_common::config::kb_config();
-    let records = ParquetStore::new(&config).current(None, None)?;
-    info!(count = records.len(), "records read from parquet");
-    if records.is_empty() {
+    rebuild_with(&config, &Vault::from_config(), scope, embedder).await
+}
+
+/// [`rebuild`] over an explicit config and vault, so tests can use their own.
+async fn rebuild_with(
+    config: &KbConfig,
+    vault: &Vault,
+    scope: RebuildScope,
+    embedder: Arc<Embedder>,
+) -> Result<RebuildReport> {
+    let stored = ParquetStore::new(config).current(None, None)?;
+    info!(count = stored.len(), "records read from parquet");
+    if stored.is_empty() {
         return Ok(RebuildReport {
             records: 0,
             entities: 0,
             relations: 0,
         });
     }
-    let records = kb_pipeline::prepare_evidence(records, &Vault::from_config());
-    let state = SyncState::open(&config)?;
+    let records = kb_pipeline::prepare_evidence(indexable_records(stored, vault), vault);
+    let state = SyncState::open(config)?;
     let text = match scope {
         // Recreate the text index so an older on-disk schema is upgraded.
         // Hashes go first, so a failure after this point leaves nothing that
         // claims a finished index, and the next sync repopulates it.
         RebuildScope::All => {
             state.clear_hashes()?;
-            TextIndex::recreate(&config)?
+            TextIndex::recreate(config)?
         }
-        RebuildScope::GraphOnly => TextIndex::open(&config)?,
+        RebuildScope::GraphOnly => TextIndex::open(config)?,
     };
-    let vector = VectorStore::new(&config, Arc::clone(&embedder));
-    let graph = GraphStore::open(&config)?;
+    let vector = VectorStore::new(config, Arc::clone(&embedder));
+    let graph = GraphStore::open(config)?;
     Indexer::new(embedder, &text, &vector, &graph, &state)
         .rebuild(&records, scope)
         .await

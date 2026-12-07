@@ -80,7 +80,7 @@ impl<'a> Indexer<'a> {
         }
         info!(changed = changed.len(), retired = retired.len(), "indexing");
 
-        self.write_indexes(&changed, &retired).await?;
+        self.write_indexes(current, &changed, &retired).await?;
 
         for record in &retired {
             self.state.set_hash(&record.id, RETIRED_HASH)?;
@@ -131,16 +131,24 @@ impl<'a> Indexer<'a> {
         })
     }
 
-    async fn write_indexes(&self, changed: &[Record], retired: &[Record]) -> Result<()> {
+    /// `current` is every record that should stay indexed, so entity rows that
+    /// no current record declares or relates to are pruned after the writes.
+    async fn write_indexes(
+        &self,
+        current: &[Record],
+        changed: &[Record],
+        retired: &[Record],
+    ) -> Result<()> {
         let retired_ids: Vec<String> = retired.iter().map(|r| r.id.clone()).collect();
         self.state.lock_model(self.embedder.model_name())?;
         self.text.remove_ids(&retired_ids)?;
         self.text.upsert(changed)?;
         self.vector.remove_ids(&retired_ids).await?;
         embed_and_upsert(self.vector, self.embedder.as_ref(), changed).await?;
-        self.graph.replace_records(retired, &[])?;
+        self.graph.remove_records(retired)?;
         let relations = kb_pipeline::relations_from_records(changed);
         self.graph.replace_records(changed, &relations)?;
+        self.graph.prune_entities(current)?;
         Ok(())
     }
 }
@@ -197,6 +205,8 @@ mod tests {
     use super::*;
     use chrono::Utc;
     use kb_core::{EntityKind, EntityRef, KbConfig, Kind, Source};
+    use kb_storage::ParquetStore;
+    use pasta_common::vault::Vault;
     use std::fs;
 
     const DIMS: usize = 8;
@@ -481,82 +491,232 @@ mod tests {
             relations_b.sort();
             assert_eq!(relations_a, relations_b, "graph relations for {id}");
         }
-        // Entity rows are not compared: sync leaves the rows of retired records
-        // in place, while a rebuild starts from none. Relations and degrees
-        // are what queries read.
         let issue = EntityRef::new(EntityKind::LinearIssue, "AB-123");
-        assert_eq!(
-            a.graph.entity_degree(&issue).unwrap(),
-            b.graph.entity_degree(&issue).unwrap()
-        );
+        let retired_only = EntityRef::new(EntityKind::LinearIssue, "AB-500");
+        for entity in [&issue, &retired_only] {
+            assert_eq!(
+                a.graph.entity_degree(entity).unwrap(),
+                b.graph.entity_degree(entity).unwrap(),
+                "degree of {}",
+                entity.canonical()
+            );
+        }
         assert_eq!(
             a.graph.relation_count().unwrap(),
             b.graph.relation_count().unwrap()
         );
     }
 
-    #[tokio::test]
-    async fn full_rebuild_gives_the_same_indexes_as_an_incremental_sync() {
-        let dir_a = tempfile::tempdir().unwrap();
-        let dir_b = tempfile::tempdir().unwrap();
-        let config_a = KbConfig {
-            data_dir: dir_a.path().to_path_buf(),
-        };
-        let config_b = KbConfig {
-            data_dir: dir_b.path().to_path_buf(),
-        };
-        let embedder_a = Arc::new(Embedder::fake(DIMS));
-        let embedder_b = Arc::new(Embedder::fake(DIMS));
-        let note = vault_note(&dir_a.path().join("note.md"), "quarterly budget review");
-        let gone = record("slack-gone", "kayak rota for the spring");
-        let beta_draft = record("slack-b", "beta draft");
-        let beta_final = record("slack-b", "beta final");
-        let gamma = record("slack-c", "gamma launch");
-        let final_records = vec![note.clone(), beta_final.clone(), gamma.clone()];
-
-        // Incremental: add, edit and retire over three syncs.
-        let stores_a = Stores::open(&config_a, &embedder_a).unwrap();
-        let indexer_a = stores_a.indexer(&embedder_a);
-        indexer_a
-            .sync(&[note.clone(), gone.clone(), beta_draft], &[])
-            .await
-            .unwrap();
-        indexer_a
-            .sync(
-                &[note.clone(), beta_final.clone()],
-                std::slice::from_ref(&gone),
-            )
-            .await
-            .unwrap();
-        indexer_a.sync(&final_records, &[]).await.unwrap();
-
-        // Full rebuild of the same final records, over a directory that was never synced.
-        let stores_b = Stores::open(&config_b, &embedder_b).unwrap();
-        let rebuilt = stores_b
-            .indexer(&embedder_b)
-            .rebuild(&final_records, RebuildScope::All)
-            .await
-            .unwrap();
-
-        assert_eq!(rebuilt.records, 3);
-        assert_eq!(embedder_b.embedded_texts(), 3);
-        assert!(stores_b.text.search("kayak", 5).unwrap().is_empty());
-        // A rebuild has no retired list, so it saves no retired marker; only the
-        // hashes of current records must agree.
-        for record in &final_records {
+    /// Two stores that should look the same after the same final records: entity
+    /// and relation counts, degrees, search hits and content hashes.
+    async fn assert_same_state(a: &Stores, b: &Stores, corpus: &Corpus) {
+        assert_same_indexes(
+            a,
+            b,
+            &[
+                &corpus.note.id,
+                &corpus.beta_final.id,
+                &corpus.gamma.id,
+                &corpus.gone.id,
+            ],
+        )
+        .await;
+        assert_eq!(
+            a.graph.entity_count().unwrap(),
+            b.graph.entity_count().unwrap(),
+            "entity count"
+        );
+        // A rebuild saves no retired marker for `gone`; only current records'
+        // hashes must agree.
+        for record in corpus.last() {
             assert_eq!(
-                stores_a.state.get_hash(&record.id),
-                stores_b.state.get_hash(&record.id),
+                a.state.get_hash(&record.id),
+                b.state.get_hash(&record.id),
                 "hash for {}",
                 record.id
             );
         }
-        assert_same_indexes(
-            &stores_a,
-            &stores_b,
-            &[&note.id, &beta_final.id, &gamma.id, &gone.id],
-        )
-        .await;
+    }
+
+    /// The records a walk of syncs and rebuilds applies. `gone` is retired by
+    /// the second step and is the only record declaring `linear:AB-500`.
+    struct Corpus {
+        note: Record,
+        gone: Record,
+        beta_draft: Record,
+        beta_final: Record,
+        gamma: Record,
+    }
+
+    impl Corpus {
+        fn new(vault_dir: &std::path::Path) -> Self {
+            let mut gone = record("slack-gone", "kayak rota for the spring");
+            gone.entities = vec!["linear:AB-500".to_string(), "linear:AB-123".to_string()];
+            let mut gamma = record("slack-c", "gamma launch");
+            gamma.entities = vec!["linear:AB-123".to_string()];
+            Self {
+                note: vault_note(&vault_dir.join("note.md"), "quarterly budget review"),
+                gone,
+                beta_draft: record("slack-b", "beta draft"),
+                beta_final: record("slack-b", "beta final"),
+                gamma,
+            }
+        }
+
+        fn initial(&self) -> Vec<Record> {
+            vec![
+                self.note.clone(),
+                self.gone.clone(),
+                self.beta_draft.clone(),
+            ]
+        }
+
+        fn retired_step(&self) -> Vec<Record> {
+            vec![self.note.clone(), self.beta_final.clone()]
+        }
+
+        fn last(&self) -> Vec<Record> {
+            vec![
+                self.note.clone(),
+                self.beta_final.clone(),
+                self.gamma.clone(),
+            ]
+        }
+    }
+
+    fn config_in(dir: &tempfile::TempDir) -> KbConfig {
+        KbConfig {
+            data_dir: dir.path().to_path_buf(),
+        }
+    }
+
+    fn open_in(config: &KbConfig) -> (Arc<Embedder>, Stores) {
+        let embedder = Arc::new(Embedder::fake(DIMS));
+        let stores = Stores::open(config, &embedder).unwrap();
+        (embedder, stores)
+    }
+
+    /// Syncs the retirement and the final state, then runs the final sync again,
+    /// which must find nothing to index.
+    async fn sync_retired_step(indexer: &Indexer<'_>, corpus: &Corpus) {
+        indexer
+            .sync(&corpus.retired_step(), std::slice::from_ref(&corpus.gone))
+            .await
+            .unwrap();
+        indexer.sync(&corpus.last(), &[]).await.unwrap();
+        assert_eq!(indexer.sync(&corpus.last(), &[]).await.unwrap(), 0, "rerun");
+    }
+
+    #[tokio::test]
+    async fn sync_and_rebuild_give_the_same_indexes_in_either_order() {
+        let dir_rebuild = tempfile::tempdir().unwrap();
+        let dir_sync = tempfile::tempdir().unwrap();
+        let dir_sync_rebuild = tempfile::tempdir().unwrap();
+        let dir_rebuild_sync = tempfile::tempdir().unwrap();
+        let corpus = Corpus::new(dir_rebuild.path());
+
+        // Reference: a rebuild over the final records.
+        let (embedder_r, reference) = open_in(&config_in(&dir_rebuild));
+        let report = reference
+            .indexer(&embedder_r)
+            .rebuild(&corpus.last(), RebuildScope::All)
+            .await
+            .unwrap();
+        assert_eq!(report.records, 3);
+        assert_eq!(embedder_r.embedded_texts(), 3);
+        assert!(reference.text.search("kayak", 5).unwrap().is_empty());
+
+        // Sync only: add, edit, retire, then rerun.
+        let (embedder_s, synced) = open_in(&config_in(&dir_sync));
+        let indexer = synced.indexer(&embedder_s);
+        indexer.sync(&corpus.initial(), &[]).await.unwrap();
+        sync_retired_step(&indexer, &corpus).await;
+        assert_same_state(&synced, &reference, &corpus).await;
+
+        // Sync, then a rebuild over the same final records.
+        let (emb_sync_rebuild, synced_then_rebuilt) = open_in(&config_in(&dir_sync_rebuild));
+        let indexer = synced_then_rebuilt.indexer(&emb_sync_rebuild);
+        indexer.sync(&corpus.initial(), &[]).await.unwrap();
+        sync_retired_step(&indexer, &corpus).await;
+        indexer
+            .rebuild(&corpus.last(), RebuildScope::All)
+            .await
+            .unwrap();
+        assert_same_state(&synced_then_rebuilt, &reference, &corpus).await;
+
+        // A rebuild over the first records, then the rest of the walk as syncs.
+        let (emb_rebuild_sync, rebuilt_then_synced) = open_in(&config_in(&dir_rebuild_sync));
+        let indexer = rebuilt_then_synced.indexer(&emb_rebuild_sync);
+        indexer
+            .rebuild(&corpus.initial(), RebuildScope::All)
+            .await
+            .unwrap();
+        sync_retired_step(&indexer, &corpus).await;
+        assert_same_state(&rebuilt_then_synced, &reference, &corpus).await;
+    }
+
+    #[tokio::test]
+    async fn retiring_the_only_record_that_declared_an_entity_removes_its_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = config_in(&dir);
+        let (embedder, stores) = open_in(&config);
+        let indexer = stores.indexer(&embedder);
+        let mut gone = record("slack-gone", "kayak rota for the spring");
+        gone.entities = vec!["linear:AB-500".to_string(), "linear:AB-123".to_string()];
+        let mut kept = record("slack-kept", "budget review");
+        kept.entities = vec!["linear:AB-123".to_string()];
+        let only_gone = EntityRef::new(EntityKind::LinearIssue, "AB-500");
+        let shared = EntityRef::new(EntityKind::LinearIssue, "AB-123");
+        indexer
+            .sync(&[gone.clone(), kept.clone()], &[])
+            .await
+            .unwrap();
+        assert!(stores.graph.has_entity(&only_gone).unwrap());
+
+        indexer
+            .sync(std::slice::from_ref(&kept), std::slice::from_ref(&gone))
+            .await
+            .unwrap();
+
+        assert!(!stores.graph.has_entity(&only_gone).unwrap());
+        assert!(stores.graph.has_entity(&shared).unwrap());
+    }
+
+    #[tokio::test]
+    async fn rebuild_does_not_index_a_vault_note_whose_file_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = config_in(&dir);
+        let vault = Vault::new(dir.path().join("vault"));
+        let note_dir = vault.root().join("40-49 Removal test/41 Notes");
+        fs::create_dir_all(&note_dir).unwrap();
+        let note_path = note_dir.join("rebuilt-away.md");
+        fs::write(&note_path, "tentative kayak rota for the spring").unwrap();
+        let note = vault_note(&note_path, "tentative kayak rota for the spring");
+        let kept = record("slack-kept", "budget review");
+        ParquetStore::new(&config)
+            .write_changed(&[note.clone(), kept.clone()])
+            .unwrap();
+        fs::remove_file(&note_path).unwrap();
+        let embedder = Arc::new(Embedder::fake(DIMS));
+
+        let report = crate::rebuild_with(&config, &vault, RebuildScope::All, Arc::clone(&embedder))
+            .await
+            .unwrap();
+
+        assert_eq!(report.records, 1);
+        let stores = Stores::open(&config, &embedder).unwrap();
+        assert!(stores.text.search("kayak", 5).unwrap().is_empty());
+        assert_eq!(stores.text.search("budget", 5).unwrap()[0].id, kept.id);
+        assert!(!stores
+            .vector_ids_for("tentative kayak rota")
+            .await
+            .contains(&note.id));
+        assert!(stores
+            .graph
+            .relations_by_evidence(&note.id)
+            .unwrap()
+            .is_empty());
+        assert_eq!(stores.state.get_hash(&note.id), None);
     }
 
     #[tokio::test]

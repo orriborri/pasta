@@ -102,6 +102,61 @@ impl GraphStore {
         Ok(())
     }
 
+    /// Delete the relations evidenced by `records`, and write none of their
+    /// entities. Sync uses it for retired records; call [`GraphStore::prune_entities`]
+    /// afterwards to drop the entity rows only they declared.
+    ///
+    /// # Errors
+    /// Returns an error if the transaction cannot be committed.
+    ///
+    /// # Panics
+    /// Panics if the connection mutex is poisoned.
+    pub fn remove_records(&self, records: &[Record]) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        delete_record_relations(&tx, records)?;
+        tx.commit()?;
+        drop(conn);
+        Ok(())
+    }
+
+    /// Delete every entity row that no record in `current` declares and no
+    /// relation refers to. Run after the relations of changed and retired
+    /// records are written, so the rows match what a full rebuild over `current`
+    /// would write.
+    ///
+    /// # Errors
+    /// Returns error if any database read or write fails.
+    ///
+    /// # Panics
+    /// Panics if the connection mutex is poisoned.
+    pub fn prune_entities(&self, current: &[Record]) -> Result<()> {
+        let declared: std::collections::HashSet<String> = current
+            .iter()
+            .flat_map(|record| &record.entities)
+            .filter_map(|entity| entity.parse::<EntityRef>().ok())
+            .map(|entity| entity.canonical())
+            .collect();
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let stored: Vec<String> = tx
+            .prepare("SELECT ref FROM entities")?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let related: std::collections::HashSet<String> = tx
+            .prepare("SELECT subject_ref FROM relations UNION SELECT object_ref FROM relations")?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for entity in stored {
+            if !declared.contains(&entity) && !related.contains(&entity) {
+                tx.execute("DELETE FROM entities WHERE ref = ?1", [&entity])?;
+            }
+        }
+        tx.commit()?;
+        drop(conn);
+        Ok(())
+    }
+
     /// Drop every entity and relation, then write `records` and `relations`, in
     /// one transaction. Used by a full rebuild, so the graph never holds rows
     /// from records that are no longer current.
@@ -352,11 +407,8 @@ fn write_records(
     records: &[Record],
     relations: &[Relation],
 ) -> Result<()> {
+    delete_record_relations(tx, records)?;
     for record in records {
-        tx.execute(
-            "DELETE FROM relations WHERE evidence_record_id = ?1",
-            [&record.id],
-        )?;
         for entity in &record.entities {
             if let Ok(entity) = entity.parse::<EntityRef>() {
                 insert_entity(tx, &entity)?;
@@ -367,6 +419,17 @@ fn write_records(
         insert_entity(tx, &relation.subject)?;
         insert_entity(tx, &relation.object)?;
         insert_relation(tx, relation)?;
+    }
+    Ok(())
+}
+
+/// Delete the relations that each of `records` currently evidences.
+fn delete_record_relations(tx: &rusqlite::Transaction<'_>, records: &[Record]) -> Result<()> {
+    for record in records {
+        tx.execute(
+            "DELETE FROM relations WHERE evidence_record_id = ?1",
+            [&record.id],
+        )?;
     }
     Ok(())
 }

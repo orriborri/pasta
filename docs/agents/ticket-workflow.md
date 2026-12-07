@@ -49,6 +49,10 @@ Search with `rg` (ripgrep), always with a path argument (`rg <pattern> .`): with
 
 After deleting or renaming anything, `rg -w` for each old name and term. Update or remove every hit in code, comments, doc comments, tests, `docs/`, `openspec/specs/` (the live specs), `llm-wiki/`, `start.sh`, and the agent skills and their evals under `agent/skills/` (these are instructions users' agents follow). Leave dated history alone: `.kiro/`, `openspec/changes/`, and evidence files.
 
+## Two content hashes
+
+A record has two stored hashes. The Parquet store's hash decides whether `write_changed` writes a new row, and that row is what `get_changes` reports. The hash `SyncState` keeps per record decides whether the Indexer re-indexes and re-embeds it. A change that alters how records read back can affect each one differently; say which one you mean, and test both.
+
 ## When the brief doesn't match the code
 
 If the brief asks for something the code makes impossible (for example, it names a module that isn't compiled or a function that no longer exists), do the rest of the ticket and describe the mismatch in your final report. The coordinator decides what happens to the remainder.
