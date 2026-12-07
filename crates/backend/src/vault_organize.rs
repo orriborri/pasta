@@ -5,6 +5,7 @@
 use anyhow::Result;
 use chrono::{Local, NaiveDate, TimeZone};
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
@@ -124,18 +125,19 @@ fn write_daily_note(daily_path: &Path, today: &str, activity: &[ActivityItem]) -
             "linear" => "### Linear",
             _ => "### Other",
         };
-        section.push_str(&format!("{heading}\n"));
+        let _ = writeln!(section, "{heading}");
         for item in items {
             let link_str = if item.2.is_empty() {
                 String::new()
             } else {
                 format!(" → {}", item.2.join(", "))
             };
-            section.push_str(&format!(
-                "- {}{}\n",
+            let _ = writeln!(
+                section,
+                "- {}{}",
                 item.1.chars().take(80).collect::<String>(),
                 link_str
-            ));
+            );
         }
         section.push('\n');
     }
@@ -314,7 +316,7 @@ mod tests {
     }
 
     impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLogs {
-        type Writer = CapturedLogs;
+        type Writer = Self;
 
         fn make_writer(&'a self) -> Self::Writer {
             self.clone()

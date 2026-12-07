@@ -27,6 +27,7 @@ pub struct SchedulerState {
 }
 
 impl AppState {
+    #[must_use]
     pub fn new(embedder: Arc<Embedder>) -> Self {
         Self {
             connection: Arc::new(Mutex::new(ConnectionState { event_tx: None })),

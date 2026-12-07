@@ -24,7 +24,7 @@ fn workspace_root() -> String {
 async fn forcefetch_must_check_running_native_before_starting() {
     // Read commands.rs and verify the ForceFetch handler checks running_native
     let root = workspace_root();
-    let commands_content = std::fs::read_to_string(format!("{}/src/commands.rs", root))
+    let commands_content = std::fs::read_to_string(format!("{root}/src/commands.rs"))
         .expect("Could not read commands.rs");
 
     // Extract the ForceFetch handler
@@ -47,8 +47,7 @@ async fn forcefetch_must_check_running_native_before_starting() {
         has_running_native_check,
         "ForceFetch handler must check running_native.contains(\"fetch-cycle\") before starting. \
         Current implementation does NOT check, allowing concurrent fetch cycles.\n\
-        ForceFetch code:\n{}",
-        forcefetch_code
+        ForceFetch code:\n{forcefetch_code}"
     );
 }
 
@@ -64,7 +63,7 @@ async fn forcefetch_rejection_sends_flash_message() {
     // 3. Return without starting a new cycle
 
     let root = workspace_root();
-    let commands_content = std::fs::read_to_string(format!("{}/src/commands.rs", root))
+    let commands_content = std::fs::read_to_string(format!("{root}/src/commands.rs"))
         .expect("Could not read commands.rs");
 
     // Extract the ForceFetch handler
@@ -84,8 +83,7 @@ async fn forcefetch_rejection_sends_flash_message() {
         has_flash_message,
         "ForceFetch must send Event::Flash with 'already running' message when rejecting. \
         Current implementation does NOT have this check.\n\
-        ForceFetch code:\n{}",
-        forcefetch_code
+        ForceFetch code:\n{forcefetch_code}"
     );
 }
 
@@ -99,8 +97,8 @@ async fn snapshot_shows_running_state() {
     // so the TUI can display which operations are running.
 
     let root = workspace_root();
-    let server_content = std::fs::read_to_string(format!("{}/src/server.rs", root))
-        .expect("Could not read server.rs");
+    let server_content =
+        std::fs::read_to_string(format!("{root}/src/server.rs")).expect("Could not read server.rs");
 
     // Verify the snapshot builder includes running_native
     let includes_running_native = server_content.contains("running_native");
@@ -123,7 +121,7 @@ async fn marker_cleared_after_completion_success() {
     // after completion, regardless of success or failure.
 
     let root = workspace_root();
-    let scheduler_content = std::fs::read_to_string(format!("{}/src/scheduler.rs", root))
+    let scheduler_content = std::fs::read_to_string(format!("{root}/src/scheduler.rs"))
         .expect("Could not read scheduler.rs");
 
     // The marker should be removed in a finally-like pattern
@@ -169,7 +167,7 @@ fn completed_set_merge_behavior() {
         "calendar-fetcher",
     ]
     .iter()
-    .map(|s| s.to_string())
+    .map(std::string::ToString::to_string)
     .collect();
 
     // Correct behavior: merge (union), not replace

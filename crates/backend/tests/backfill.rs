@@ -1,7 +1,7 @@
 //! Tests for the Backfill command - verifying subprocess removal is complete.
 //!
 //! These tests verify that:
-//! 1. Backfill calls kb_sync::run directly (no subprocess)
+//! 1. Backfill calls `kb_sync::run` directly (no subprocess)
 //! 2. Success/failure is properly reported to the client
 
 // Every test here calls kb_sync::run, which reads config: point it at a temp file.
@@ -13,7 +13,7 @@ async fn backfill_uses_kb_sync_library_directly() {
     use_temp_config();
     // Compile-time proof that kb_sync::run is the in-process entry point (no
     // subprocess). Referencing the fn item avoids spawning a real fetch here.
-    let _run = kb_sync::run;
+    let _ = kb_sync::run;
 }
 
 // Test 2: When kb_sync::run succeeds, the backend reports success
@@ -29,7 +29,7 @@ async fn backfill_reports_real_success() {
 
     // No sources: nothing is fetched, so no network service is contacted.
     let sources: &[&str] = &[];
-    match kb_sync::run(
+    if let Ok(_n) = kb_sync::run(
         sources,
         std::sync::Arc::new(kb_storage::Embedder::Ollama(
             kb_core::EmbeddingConfig::default(),
@@ -37,13 +37,10 @@ async fn backfill_reports_real_success() {
     )
     .await
     {
-        Ok(_n) => {
-            // Success - the Flash message would be: "kb sync complete: {n} records"
-        }
-        Err(_) => {
-            // If kb is not configured, this is expected - the test still passes
-            // because the error handling path is in place
-        }
+        // Success - the Flash message would be: "kb sync complete: {n} records"
+    } else {
+        // If kb is not configured, this is expected - the test still passes
+        // because the error handling path is in place
     }
 }
 
@@ -70,7 +67,7 @@ async fn backfill_reports_real_failure() {
         Ok(_) => {} // Expected - unknown sources are skipped
         Err(e) => {
             // If there's an error, the message format should work
-            let _msg = format!("kb sync failed: {}", e);
+            let _msg = format!("kb sync failed: {e}");
         }
     }
 }
@@ -94,11 +91,10 @@ async fn backfill_handles_library_error_gracefully() {
 
     // Empty sources should return Ok(0)
     match result {
-        Ok(0) => {} // Expected - no sources to fetch
-        Ok(_) => {}
+        Ok(_) => {} // Expected - no sources to fetch (Ok(0))
         Err(e) => {
             // Any error should be formatable
-            let _msg = format!("kb sync failed: {}", e);
+            let _msg = format!("kb sync failed: {e}");
         }
     }
 }

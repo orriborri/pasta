@@ -4,6 +4,8 @@ use crate::state::{AppState, EventTx};
 use crate::util::log;
 use crate::{fetch_cycle, server};
 
+// One arm per Command variant; splitting the match is out of scope here.
+#[allow(clippy::too_many_lines)]
 pub async fn handle(cmd: Command, state: &AppState, tx: &EventTx) {
     match cmd {
         Command::Sync => {
@@ -14,7 +16,7 @@ pub async fn handle(cmd: Command, state: &AppState, tx: &EventTx) {
             let mut sched = state.scheduler.lock().await;
             if sched.running_native.contains(&name) {
                 let _ = tx.send(Event::Flash {
-                    message: format!("{} already running", name),
+                    message: format!("{name} already running"),
                 });
             } else {
                 // Reset timer so next tick fires it
@@ -25,7 +27,7 @@ pub async fn handle(cmd: Command, state: &AppState, tx: &EventTx) {
                 }
                 drop(sched);
                 let _ = tx.send(Event::Flash {
-                    message: format!("↻ {} triggered", name),
+                    message: format!("↻ {name} triggered"),
                 });
             }
         }
@@ -111,7 +113,7 @@ pub async fn handle(cmd: Command, state: &AppState, tx: &EventTx) {
                     }
                     Err(e) => {
                         let _ = tx2.send(Event::Flash {
-                            message: format!("Search error: {}", e),
+                            message: format!("Search error: {e}"),
                         });
                     }
                 }

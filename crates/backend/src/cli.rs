@@ -28,13 +28,11 @@ pub async fn route_tasks() -> anyhow::Result<()> {
                     .unwrap_or_default()
                     .to_string_lossy()
                     .to_string();
-                let tasks_initiative = tasks_dir.join(format!("{}.md", stem));
+                let tasks_initiative = tasks_dir.join(format!("{stem}.md"));
                 let tasks_subfolder = tasks_dir.join(&stem);
                 if !tasks_initiative.exists() {
-                    let content = format!(
-                        "---\nroadmap: \"[[Roadmap/{}]]\"\n---\n\n# {}\n",
-                        stem, stem
-                    );
+                    let content =
+                        format!("---\nroadmap: \"[[Roadmap/{stem}]]\"\n---\n\n# {stem}\n");
                     std::fs::write(&tasks_initiative, content)
                         .with_context(|| format!("cannot create {}", tasks_initiative.display()))?;
                     eprintln!("  Created {}", tasks_initiative.display());

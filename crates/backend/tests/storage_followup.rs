@@ -1,7 +1,7 @@
 //! Tests for the storage consolidation follow-up change (tasks.md 6.5).
 //!
 //! `remove-accreted-architecture` deliberately does not consolidate the four
-//! storage engines (Tantivy, `LanceDB`, Parquet, SQLite) — `STORAGE_EVIDENCE.md`
+//! storage engines (Tantivy, `LanceDB`, Parquet, `SQLite`) — `STORAGE_EVIDENCE.md`
 //! (tasks 6.1-6.4) records the evidence that decision needs, but stops short
 //! of deciding it. Task 6.5 is to open a new openspec change proposal that
 //! carries that evidence forward into a recommendation, so the storage
@@ -93,7 +93,7 @@ fn storage_followup_proposal_carries_a_recommendation() {
 }
 
 /// The evidence document names three items a follow-up must address:
-/// whether to index the `vault` source, whether LanceDB should be persistent
+/// whether to index the `vault` source, whether `LanceDB` should be persistent
 /// or rebuilt in-memory, and whether Parquet reads need file-level pushdown.
 /// The follow-up proposal must engage with at least the vault-indexing
 /// question, since that is the one the evidence flags as silently masking

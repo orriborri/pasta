@@ -175,6 +175,8 @@ fn pull_card_changes(
             continue;
         };
 
+        // `changed` collects three separate blocks, so it stays a flag, not one expression.
+        #[allow(clippy::useless_let_if_seq)]
         let mut changed = false;
 
         // Archiving a card is how you finish work on the board.
@@ -239,13 +241,13 @@ fn adopt_new_cards(
         if linked.contains(&card.id) {
             continue;
         }
-        let Some((status, tag)) = list_names
+        let Some((column_status, tag)) = list_names
             .get(card.id_list.as_str())
             .and_then(|n| meaning(n))
         else {
             continue;
         };
-        if status == STATUS_DONE {
+        if column_status == STATUS_DONE {
             continue;
         }
         let path = tasks_dir.join(format!("trello-{}.md", card.id));
@@ -255,7 +257,7 @@ fn adopt_new_cards(
 
         let tags_line = tag.map_or(String::new(), |t| format!("tags: [{t}]\n"));
         let body = format!(
-            "---\ntitle: \"{title}\"\nstatus: {status}\nsource: trello\ncreated: {today}\n{tags_line}trello_card: {card_id}\ntrello_list: {list_id}\n---\n\n{desc}\n",
+            "---\ntitle: \"{title}\"\nstatus: {column_status}\nsource: trello\ncreated: {today}\n{tags_line}trello_card: {card_id}\ntrello_list: {list_id}\n---\n\n{desc}\n",
             title = card.name.replace('"', "'"),
             card_id = card.id,
             list_id = card.id_list,

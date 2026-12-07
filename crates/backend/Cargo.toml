@@ -31,7 +31,5 @@ kb-storage = { path = "../kb-storage", features = ["test-util"] }
 tempfile = "3"
 pasta-common = { path = "../common", features = ["test-util"] }
 
-# Not on the workspace lints (pedantic and nursery stay off here), but the
-# discarded-Result lint still applies.
-[lints.clippy]
-unused_result_ok = "warn"
+[lints]
+workspace = true

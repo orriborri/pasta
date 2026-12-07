@@ -22,6 +22,11 @@ pub fn get() -> &'static AppConfig {
 
 /// Call once at startup to initialize config. Returns error message if the
 /// file could not be read, parsed or created (uses defaults).
+///
+/// # Panics
+///
+/// Panics if the config path has no parent directory or the home directory cannot be found.
+#[must_use]
 pub fn init() -> Option<String> {
     let path = config_path();
     if !path.exists() {
@@ -40,13 +45,13 @@ pub fn init() -> Option<String> {
                 None
             }
             Err(e) => {
-                let msg = format!("config parse error: {}", e);
+                let msg = format!("config parse error: {e}");
                 publish(AppConfig::default());
                 Some(msg)
             }
         },
         Err(e) => {
-            let msg = format!("config read error: {}", e);
+            let msg = format!("config read error: {e}");
             publish(AppConfig::default());
             Some(msg)
         }
@@ -61,6 +66,11 @@ fn publish(cfg: AppConfig) {
 
 /// The config file Pasta reads: `$PASTA_CONFIG` when set and non-empty,
 /// otherwise `~/.pasta/config.toml`.
+///
+/// # Panics
+///
+/// Panics if `PASTA_CONFIG` is unset or empty and the home directory cannot be found.
+#[must_use]
 pub fn config_path() -> PathBuf {
     match std::env::var_os("PASTA_CONFIG") {
         Some(path) if !path.is_empty() => PathBuf::from(path),
@@ -69,12 +79,14 @@ pub fn config_path() -> PathBuf {
 }
 
 /// Resolve the kb-engine data dir from pasta config (`[kb] data_dir`).
-/// When data_dir is empty, returns `KbConfig::default()` (`~/.kb`).
-/// When data_dir is set, returns `KbConfig` with the configured path.
+///
+/// When `data_dir` is empty, returns `KbConfig::default()` (`~/.kb`).
+/// When `data_dir` is set, returns `KbConfig` with the configured path.
 ///
 /// This is the single resolution site for the kb data dir — every consumer
 /// (kb-sync, kb-cli, kb-mcp, and the backend readers/search) routes through it
 /// so ingestion and search always agree on where the store lives.
+#[must_use]
 pub fn kb_config() -> kb_core::KbConfig {
     kb_config_for(&get().kb.data_dir)
 }
@@ -189,14 +201,14 @@ pub struct KbSection {
 }
 
 /// The NAS file-tree source. Files are read from `root`, which must hold the
-/// JDex registry (`jdex-registry.json`) at its top. Only folders whose JD ID is
+/// `JDex` registry (`jdex-registry.json`) at its top. Only folders whose JD ID is
 /// approved there are read.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct FilesConfig {
-    /// The read-only JDex tree on the NAS. Empty disables the source.
+    /// The read-only `JDex` tree on the NAS. Empty disables the source.
     pub root: String,
-    /// The MarkItDown command, run as `<markitdown> <file>`. Empty uses `markitdown` from PATH.
+    /// The `MarkItDown` command, run as `<markitdown> <file>`. Empty uses `markitdown` from PATH.
     pub markitdown: String,
     /// Files larger than this many bytes are listed as unsupported, not converted.
     /// Zero means no limit.
@@ -213,7 +225,9 @@ impl Default for FilesConfig {
     }
 }
 
-/// Trello board sync. Credentials come from here or, when empty, from the
+/// Trello board sync.
+///
+/// Credentials come from here or, when empty, from the
 /// `TRELLO_API_KEY` / `TRELLO_TOKEN` / `TRELLO_BOARD_ID` environment variables —
 /// prefer the env vars, since `config.toml` is plaintext on disk.
 #[derive(Clone, Deserialize, Default)]

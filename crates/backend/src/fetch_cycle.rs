@@ -7,13 +7,13 @@ use crate::util::log;
 
 /// Run a complete fetch cycle: fetch via kb-fetchers, write `.feeds/` markdown,
 /// index into search stores, and generate the daily note. Called by both the
-/// scheduler and the ForceFetch command.
+/// scheduler and the `ForceFetch` command.
 pub async fn run(event_tx: Option<EventTx>, embedder: Arc<Embedder>) {
     let sources = kb_sync::scheduled_sources();
 
     // Fetch records using kb-fetchers (single pass) with timeout
     let outcome = match tokio::time::timeout(
-        tokio::time::Duration::from_secs(300),
+        tokio::time::Duration::from_mins(5),
         kb_sync::fetch_outcome(&sources),
     )
     .await
