@@ -1,5 +1,6 @@
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 
 const OPENAI_EMBED_URL: &str = "https://api.openai.com/v1/embeddings";
 const OPENAI_MODEL: &str = "text-embedding-3-small";
@@ -8,6 +9,14 @@ const OPENAI_DIMS: usize = 1536;
 const OLLAMA_URL: &str = "http://localhost:11434/api/embed";
 const OLLAMA_MODEL: &str = "nomic-embed-text";
 const OLLAMA_DIMS: usize = 768;
+
+/// Startup probe: a silent `OpenAI` endpoint counts as unreachable after this long.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Limit on establishing the TCP connection, for every call.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Whole-request limit for embedding calls.
+const OPENAI_EMBED_TIMEOUT: Duration = Duration::from_secs(30);
+const OLLAMA_EMBED_TIMEOUT: Duration = Duration::from_mins(1);
 
 /// A text embedder. Created once at each entry point with [`Embedder::init`]
 /// and passed to whatever needs it. There is no process-wide instance, so an
@@ -38,18 +47,12 @@ impl Embedder {
             tracing::info!(model = OLLAMA_MODEL, "embedding model locked");
             return Ok(Self::Ollama);
         };
-        let resp = reqwest::Client::new()
-            .post(OPENAI_EMBED_URL)
-            .header("Authorization", format!("Bearer {key}"))
-            .json(&OpenAIReq {
-                model: OPENAI_MODEL,
-                input: &["test".to_string()],
-            })
-            .send()
-            .await;
-        let embedder = match resp {
-            Ok(r) if r.status().is_success() => Self::OpenAi { key },
-            _ => Self::Ollama,
+        let embedder = match probe_openai(OPENAI_EMBED_URL, &key, PROBE_TIMEOUT).await {
+            Ok(()) => Self::OpenAi { key },
+            Err(e) => {
+                tracing::warn!(error = %e, "OpenAI embedding probe failed, falling back to Ollama");
+                Self::Ollama
+            }
         };
         tracing::info!(model = embedder.model_name(), "embedding model locked");
         Ok(embedder)
@@ -173,20 +176,71 @@ struct OpenAIData {
     embedding: Vec<f32>,
 }
 
+/// Turn a failed request into an error that names the endpoint, and says so
+/// plainly when it was the timeout that fired.
+fn request_error(endpoint: &str, timeout: Duration, err: &reqwest::Error) -> anyhow::Error {
+    if err.is_timeout() {
+        anyhow!(
+            "embedding endpoint {endpoint} did not respond within {}s",
+            timeout.as_secs()
+        )
+    } else {
+        anyhow!("embedding request to {endpoint} failed: {err}")
+    }
+}
+
+fn http_client(timeout: Duration) -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .timeout(timeout)
+        .build()
+        .context("cannot build the embedding HTTP client")
+}
+
+/// Check that the `OpenAI` endpoint answers with a success status. A timeout,
+/// connection failure or error status is returned as an error.
+async fn probe_openai(url: &str, key: &str, timeout: Duration) -> Result<()> {
+    let client = http_client(timeout)?;
+    let resp = client
+        .post(url)
+        .header("Authorization", format!("Bearer {key}"))
+        .json(&OpenAIReq {
+            model: OPENAI_MODEL,
+            input: &["test".to_string()],
+        })
+        .send()
+        .await
+        .map_err(|e| request_error(url, timeout, &e))?;
+    if resp.status().is_success() {
+        Ok(())
+    } else {
+        Err(anyhow!("OpenAI endpoint {url} returned {}", resp.status()))
+    }
+}
+
 async fn embed_openai(texts: &[String], key: &str) -> Result<Vec<Vec<f32>>> {
-    let resp: OpenAIResp = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()?
-        .post(OPENAI_EMBED_URL)
+    embed_openai_at(OPENAI_EMBED_URL, key, OPENAI_EMBED_TIMEOUT, texts).await
+}
+
+async fn embed_openai_at(
+    url: &str,
+    key: &str,
+    timeout: Duration,
+    texts: &[String],
+) -> Result<Vec<Vec<f32>>> {
+    let resp: OpenAIResp = http_client(timeout)?
+        .post(url)
         .header("Authorization", format!("Bearer {key}"))
         .json(&OpenAIReq {
             model: OPENAI_MODEL,
             input: texts,
         })
         .send()
-        .await?
+        .await
+        .map_err(|e| request_error(url, timeout, &e))?
         .json()
-        .await?;
+        .await
+        .map_err(|e| request_error(url, timeout, &e))?;
     Ok(resp.data.into_iter().map(|d| d.embedding).collect())
 }
 
@@ -201,18 +255,22 @@ struct OllamaResp {
 }
 
 async fn embed_ollama(texts: &[String]) -> Result<Vec<Vec<f32>>> {
-    let resp: OllamaResp = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_mins(1))
-        .build()?
-        .post(OLLAMA_URL)
+    embed_ollama_at(OLLAMA_URL, OLLAMA_EMBED_TIMEOUT, texts).await
+}
+
+async fn embed_ollama_at(url: &str, timeout: Duration, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+    let resp: OllamaResp = http_client(timeout)?
+        .post(url)
         .json(&OllamaReq {
             model: OLLAMA_MODEL,
             input: texts,
         })
         .send()
-        .await?
+        .await
+        .map_err(|e| request_error(url, timeout, &e))?
         .json()
-        .await?;
+        .await
+        .map_err(|e| request_error(url, timeout, &e))?;
     Ok(resp.embeddings)
 }
 
@@ -223,4 +281,81 @@ fn api_key() -> Option<String> {
             .ok()
             .map(|s| s.trim().to_string())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{embed_ollama_at, embed_openai_at, probe_openai};
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
+
+    /// A local endpoint that accepts connections but never answers. The
+    /// listener stays bound (the kernel completes the handshake from its
+    /// backlog), so the client sends its request and then waits.
+    fn silent_endpoint() -> (TcpListener, String) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/embed", listener.local_addr().unwrap());
+        (listener, url)
+    }
+
+    const SHORT: Duration = Duration::from_millis(300);
+    const BOUND: Duration = Duration::from_secs(10);
+
+    #[tokio::test]
+    async fn probe_gives_up_on_a_silent_endpoint_within_its_timeout() {
+        let (_silent, url) = silent_endpoint();
+        let started = Instant::now();
+        let err = probe_openai(&url, "test-key", SHORT).await.unwrap_err();
+        assert!(
+            started.elapsed() < BOUND,
+            "probe hung for {:?}",
+            started.elapsed()
+        );
+        let msg = format!("{err:#}");
+        assert!(msg.contains(&url), "error should name the endpoint: {msg}");
+        assert!(
+            msg.contains("did not respond"),
+            "error should say it timed out: {msg}"
+        );
+    }
+
+    #[tokio::test]
+    async fn openai_embedding_times_out_with_an_error_naming_the_endpoint() {
+        let (_silent, url) = silent_endpoint();
+        let started = Instant::now();
+        let err = embed_openai_at(&url, "test-key", SHORT, &["hello".to_string()])
+            .await
+            .unwrap_err();
+        assert!(
+            started.elapsed() < BOUND,
+            "embedding hung for {:?}",
+            started.elapsed()
+        );
+        let msg = format!("{err:#}");
+        assert!(msg.contains(&url), "error should name the endpoint: {msg}");
+        assert!(
+            msg.contains("did not respond"),
+            "error should say it timed out: {msg}"
+        );
+    }
+
+    #[tokio::test]
+    async fn ollama_embedding_times_out_with_an_error_naming_the_endpoint() {
+        let (_silent, url) = silent_endpoint();
+        let started = Instant::now();
+        let err = embed_ollama_at(&url, SHORT, &["hello".to_string()])
+            .await
+            .unwrap_err();
+        assert!(
+            started.elapsed() < BOUND,
+            "embedding hung for {:?}",
+            started.elapsed()
+        );
+        let msg = format!("{err:#}");
+        assert!(msg.contains(&url), "error should name the endpoint: {msg}");
+        assert!(
+            msg.contains("did not respond"),
+            "error should say it timed out: {msg}"
+        );
+    }
 }
