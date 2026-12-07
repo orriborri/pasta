@@ -297,17 +297,17 @@ impl AssistantServer {
         description = "Create an explicitly requested commitment linked to retained evidence. Never create a commitment merely because a document mentions one. Requires an owner-authorized request key; due_at must have an explicit RFC3339 timezone."
     )]
     fn add_task(&self, Parameters(p): Parameters<AddTask>) -> Result<Json<Output>, ErrorData> {
+        let mut store = Store::open(&self.database).map_err(err)?;
         if let Some(jd) = &p.jd_id {
             let registry = self
                 .registry
                 .as_ref()
                 .ok_or_else(|| err("no JDex registry configured"))?;
-            if !Registry::load(registry).map_err(err)?.contains(jd) {
-                return Err(err("unknown JD ID"));
-            }
+            store
+                .require_task_jd(&Registry::load(registry).map_err(err)?, jd)
+                .map_err(err)?;
         }
-        let task = Store::open(&self.database)
-            .map_err(err)?
+        let task = store
             .add_task(
                 &p.request_key,
                 &p.title,

@@ -59,9 +59,31 @@ impl Registry {
         }
         Ok(registry)
     }
+    /// Whether any entry has this ID, whatever its state. Use it only to refuse a second
+    /// entry for one ID; it says nothing about whether a task may carry the ID.
     #[must_use]
-    pub fn contains(&self, id: &str) -> bool {
+    pub fn contains_any_state(&self, id: &str) -> bool {
         self.entries.iter().any(|entry| entry.jd_id == id)
+    }
+    /// Check that a task may carry this JD ID: only `approved` or `management` entries qualify.
+    /// # Errors
+    /// Returns an error when the ID is absent, or when its entry is `proposed`, `retired`,
+    /// stateless or any other state. The message names the state.
+    pub fn require_task_jd(&self, id: &str) -> Result<()> {
+        let entry = self
+            .entries
+            .iter()
+            .find(|entry| entry.jd_id == id)
+            .with_context(|| format!("JD ID is not in the registry: {id}"))?;
+        match entry.state.as_deref() {
+            Some("approved" | "management") => Ok(()),
+            Some(state) => {
+                bail!("JD ID {id} is {state} in the JDex registry; tasks need an approved JD ID")
+            }
+            None => {
+                bail!("JD ID {id} has no state in the JDex registry; tasks need an approved JD ID")
+            }
+        }
     }
 }
 

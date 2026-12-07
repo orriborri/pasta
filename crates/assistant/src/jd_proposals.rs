@@ -104,7 +104,7 @@ impl Store {
         }
         let bytes = std::fs::read(registry)?;
         let parsed = Registry::parse(&bytes)?;
-        if parsed.contains(&request.jd_id) {
+        if parsed.contains_any_state(&request.jd_id) {
             bail!("JD ID {} is already in the JDex registry", request.jd_id);
         }
         let category = category_of(&request.jd_id).to_owned();
@@ -231,6 +231,31 @@ impl Store {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         ids.iter().map(|id| read_proposal(&self.0, id)).collect()
     }
+
+    /// Whether a `JD ID` has a proposal still waiting for a human. Read paths never create tables.
+    /// # Errors
+    /// Returns an error when the proposal table cannot be read.
+    pub fn has_pending_jd_proposal(&self, jd_id: &str) -> Result<bool> {
+        if !self.proposal_tables_exist()? {
+            return Ok(false);
+        }
+        Ok(self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM jd_proposals WHERE jd_id=?1 AND state='proposed')",
+            [jd_id],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Check that a task may carry this `JD ID`. A pending proposal is named as proposed,
+    /// because nothing reaches the registry file until a human approves it.
+    /// # Errors
+    /// Returns an error for a `JD ID` that is pending, unknown, proposed, retired or stateless.
+    pub fn require_task_jd(&self, registry: &Registry, jd_id: &str) -> Result<()> {
+        if !registry.contains_any_state(jd_id) && self.has_pending_jd_proposal(jd_id)? {
+            bail!("JD ID {jd_id} is proposed and awaits approval; tasks need an approved JD ID");
+        }
+        registry.require_task_jd(jd_id)
+    }
 }
 
 /// Validate a registry's bytes and add one `approved` entry.
@@ -249,7 +274,7 @@ pub fn insert_approved_entry(bytes: &[u8], jd_id: &str, label: &str) -> Result<V
     if label.trim().is_empty() {
         bail!("label is required");
     }
-    if registry.contains(jd_id) {
+    if registry.contains_any_state(jd_id) {
         bail!("JD ID {jd_id} is already in the JDex registry");
     }
     let text = std::str::from_utf8(bytes).context("JDex registry is not UTF-8")?;
