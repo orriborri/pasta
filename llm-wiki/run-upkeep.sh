@@ -8,10 +8,20 @@ BUDGET="${WIKI_BUDGET_USD:-3}"
 TOOLKIT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/pasta/llm-wiki"
 
-VAULT="${PASTA_VAULT_PATH:-$(python3 -c '
-import pathlib, tomllib
-cfg = tomllib.loads(pathlib.Path("~/.pasta/config.toml").expanduser().read_text())
-print(pathlib.Path(cfg["general"]["vault_path"]).expanduser())')}"
+# Same rule as pasta_common::config_path: a non-empty PASTA_CONFIG names the file.
+CONFIG="${PASTA_CONFIG:-}"
+[[ -n "$CONFIG" ]] || CONFIG="$HOME/.pasta/config.toml"
+VAULT="${PASTA_VAULT_PATH:-$(python3 - "$CONFIG" <<'PY'
+import pathlib, sys, tomllib
+cfg = pathlib.Path(sys.argv[1])
+if not cfg.exists():
+    sys.exit(f"no config file {cfg}; set PASTA_CONFIG or PASTA_VAULT_PATH")
+path = tomllib.loads(cfg.read_text()).get("general", {}).get("vault_path", "")
+if not path.strip():
+    sys.exit(f"[general].vault_path missing in {cfg}")
+print(pathlib.Path(path).expanduser())
+PY
+)}"
 WIKI="$VAULT/.llm-wiki"
 RUN="$LOG_DIR/runs/$(date -u +%Y%m%dT%H%M%SZ)"
 

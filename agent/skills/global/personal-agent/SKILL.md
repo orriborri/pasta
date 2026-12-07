@@ -34,7 +34,7 @@ Useful Pasta MCP tools include:
 
 ### Background from the compiled wiki
 
-Pasta search does not index the compiled wiki, so read it directly when you need orientation on a person, issue, or system. It lives at `<vault>/.llm-wiki/generated/` (vault path: `~/.pasta/config.toml` → `[general].vault_path`):
+Pasta search does not index the compiled wiki, so read it directly when you need orientation on a person, issue, or system. It lives at `<vault>/.llm-wiki/generated/` (vault path: `[general].vault_path` in the config file that `PASTA_CONFIG` names, else `~/.pasta/config.toml`):
 - `NN.NN/<title>.md`, selected from approved JDex routing;
 - `Profiles/<name-slug>.md` for people and organizations;
 - `Systems/` for services, bots, and infrastructure; `Topics/` for channel and theme digests.

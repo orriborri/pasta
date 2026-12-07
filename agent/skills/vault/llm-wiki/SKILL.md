@@ -14,7 +14,7 @@ metadata:
 
 # LLM Wiki Maintenance
 
-The compiler is `vault.py` in the Pasta repo checkout (`~/code/pasta/llm-wiki/vault.py`). The vault root comes from `~/.pasta/config.toml` → `[general].vault_path`; generated proposals live under `.llm-wiki/generated/NN.NN/` using the private JDex registry.
+The compiler is `vault.py` in the Pasta repo checkout (`~/code/pasta/llm-wiki/vault.py`). The vault root comes from `[general].vault_path` in the config file that `PASTA_CONFIG` names, else `~/.pasta/config.toml`; generated proposals live under `.llm-wiki/generated/NN.NN/` using the private JDex registry.
 
 ## Pick the right tool
 

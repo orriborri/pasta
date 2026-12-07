@@ -28,14 +28,17 @@ done
 
 resolve_vault() {
   [[ -n "$VAULT" ]] && { echo "$VAULT"; return; }
-  python3 - <<'PY'
+  # Same rule as pasta_common::config_path: a non-empty PASTA_CONFIG names the file.
+  local config="${PASTA_CONFIG:-}"
+  [[ -n "$config" ]] || config="$HOME/.pasta/config.toml"
+  python3 - "$config" <<'PY'
 import pathlib, sys, tomllib
-cfg = pathlib.Path("~/.pasta/config.toml").expanduser()
+cfg = pathlib.Path(sys.argv[1])
 if not cfg.exists():
-    sys.exit("no ~/.pasta/config.toml; pass --vault-path or set PASTA_VAULT_PATH")
+    sys.exit(f"no config file {cfg}; pass --vault-path or set PASTA_VAULT_PATH")
 path = tomllib.loads(cfg.read_text()).get("general", {}).get("vault_path", "")
 if not path.strip():
-    sys.exit("[general].vault_path missing in ~/.pasta/config.toml")
+    sys.exit(f"[general].vault_path missing in {cfg}")
 print(pathlib.Path(path).expanduser())
 PY
 }
