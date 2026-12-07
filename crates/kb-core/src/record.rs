@@ -20,38 +20,45 @@ pub enum Source {
     Assistant,
 }
 
-/// The one string mapping for [`Source`]: the tag used in Parquet, in query
-/// results, in source filters and in the MCP output.
-const SOURCE_TAGS: [(Source, &str); 10] = [
-    (Source::Slack, "slack"),
-    (Source::Gmail, "gmail"),
-    (Source::Linear, "linear"),
-    (Source::GitLab, "gitlab"),
-    (Source::Git, "git"),
-    (Source::Gdocs, "gdocs"),
-    (Source::Calendar, "calendar"),
-    (Source::Files, "files"),
-    (Source::Vault, "vault"),
-    (Source::Assistant, "assistant"),
-];
-
 impl Source {
-    /// The stable tag for this source, such as `"gitlab"`.
+    /// Every source. A new source goes here as well as in `as_tag`; one
+    /// missing here is skipped, with a warning, when the store reads it back.
+    const ALL: [Self; 10] = [
+        Self::Slack,
+        Self::Gmail,
+        Self::Linear,
+        Self::GitLab,
+        Self::Git,
+        Self::Gdocs,
+        Self::Calendar,
+        Self::Files,
+        Self::Vault,
+        Self::Assistant,
+    ];
+
+    /// The stable tag for this source, such as `"gitlab"`: the one string
+    /// mapping used in Parquet, in query results, in source filters and in the
+    /// MCP output.
     #[must_use]
-    pub fn as_tag(self) -> &'static str {
-        SOURCE_TAGS
-            .iter()
-            .find(|(source, _)| *source == self)
-            .map_or("vault", |(_, tag)| tag)
+    pub const fn as_tag(self) -> &'static str {
+        match self {
+            Self::Slack => "slack",
+            Self::Gmail => "gmail",
+            Self::Linear => "linear",
+            Self::GitLab => "gitlab",
+            Self::Git => "git",
+            Self::Gdocs => "gdocs",
+            Self::Calendar => "calendar",
+            Self::Files => "files",
+            Self::Vault => "vault",
+            Self::Assistant => "assistant",
+        }
     }
 
     /// The source with this tag, or `None` when the tag is unknown.
     #[must_use]
     pub fn from_tag(tag: &str) -> Option<Self> {
-        SOURCE_TAGS
-            .iter()
-            .find(|(_, known)| *known == tag)
-            .map(|(source, _)| *source)
+        Self::ALL.into_iter().find(|source| source.as_tag() == tag)
     }
 }
 
@@ -174,18 +181,7 @@ mod source_tests {
 
     #[test]
     fn source_tags_round_trip_through_display_and_from_tag() {
-        for source in [
-            Source::Slack,
-            Source::Gmail,
-            Source::Linear,
-            Source::GitLab,
-            Source::Git,
-            Source::Gdocs,
-            Source::Calendar,
-            Source::Files,
-            Source::Vault,
-            Source::Assistant,
-        ] {
+        for source in Source::ALL {
             assert_eq!(Source::from_tag(&source.to_string()), Some(source));
         }
         assert_eq!(Source::Assistant.to_string(), "assistant");
