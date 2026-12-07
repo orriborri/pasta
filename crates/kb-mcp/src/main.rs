@@ -271,7 +271,7 @@ async fn main() -> anyhow::Result<()> {
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
 
-    let embedder = Arc::new(Embedder::init().await?);
+    let embedder = Arc::new(Embedder::init(&pasta_common::config::get().embedding).await?);
     let service = KbServer { embedder }.serve(stdio()).await?;
     service.waiting().await?;
     Ok(())
