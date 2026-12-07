@@ -29,3 +29,8 @@ __pycache__/
 *.sqlite-journal
 *.sqlite-wal
 *.sqlite-shm
+
+# Cargo cache created when CARGO_HOME points into the repo
+/.cargo/registry/
+/.cargo/.global-cache
+/.cargo/.package-cache*
