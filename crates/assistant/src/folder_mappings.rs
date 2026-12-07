@@ -157,7 +157,8 @@ impl Store {
     /// folders and files. Every file is recorded, even under an approved whole-folder
     /// mapping, because a file proposal takes precedence over its folder's mapping and
     /// folders can be approved after the scan. A failed or unstartable listing records
-    /// nothing.
+    /// nothing. Recording a scan drops the file rows of older scans of the same remote
+    /// (see `prune_file_rows`).
     /// # Errors
     /// Rejects invalid remote names, failed or timed-out listings, and malformed output.
     pub async fn scan_folders(&mut self, remote: &str, rclone: &Rclone) -> Result<FolderScan> {
@@ -187,6 +188,7 @@ impl Store {
                 insert.execute(params![id, file.path, file.size, file.modified_at])?;
             }
         }
+        prune_file_rows(&tx, remote, id)?;
         record_event(
             &tx,
             None,
@@ -461,6 +463,19 @@ impl Store {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(events)
     }
+}
+
+/// Drop the `folder_files` rows of every older scan of `remote`. Only the latest scan's
+/// rows are ever read (`scanned_files`, and through it `folders plan`), and proposals
+/// store paths, not scan ids, so nothing needs older rows. `folder_scans` and
+/// `folder_tree` rows stay.
+fn prune_file_rows(db: &Connection, remote: &str, latest: i64) -> Result<()> {
+    db.execute(
+        "DELETE FROM folder_files WHERE scan_id IN \
+         (SELECT id FROM folder_scans WHERE remote = ?1 AND id < ?2)",
+        params![remote, latest],
+    )?;
+    Ok(())
 }
 
 /// Parse `rclone lsjson` output into sorted, unique, canonical folder paths.

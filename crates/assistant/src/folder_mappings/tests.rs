@@ -895,6 +895,90 @@ async fn scan_keeps_name_size_and_modified_time_of_each_recorded_file() {
     assert!(store.scanned_files("other").unwrap().is_empty());
 }
 
+/// Stored `folder_files` rows for every scan, oldest first; a scan with no rows counts as 0.
+fn file_rows_per_scan(store: &Store) -> Vec<(i64, usize)> {
+    let mut query = store
+        .0
+        .prepare("SELECT id, (SELECT COUNT(*) FROM folder_files WHERE scan_id = folder_scans.id) FROM folder_scans ORDER BY id")
+        .unwrap();
+    query
+        .query_map([], |row| Ok((row.get(0)?, row.get::<_, usize>(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn rescan_drops_the_file_rows_of_the_older_scan() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let first = store
+        .scan_folders("nas", &fixture.tree_rclone())
+        .await
+        .unwrap();
+    let second = store
+        .scan_folders("nas", &fixture.tree_rclone())
+        .await
+        .unwrap();
+    assert_eq!(file_rows_per_scan(&store), [(first.id, 0), (second.id, 2)]);
+    // The latest scan still answers every read as before.
+    assert_eq!(
+        scanned_paths(&store),
+        ["Photos/2019/a.pdf", "Work/notes.gdoc"]
+    );
+}
+
+#[tokio::test]
+async fn approved_file_survives_rescan_pruning_and_still_plans() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let nas = nas_with(&fixture, &[JD_PHOTOS]);
+    let first = store
+        .scan_folders("nas", &fixture.tree_rclone())
+        .await
+        .unwrap();
+    approved_file(&mut store, &fixture, "scan", "Photos/2019/a.pdf", "42.01");
+    let script = store
+        .folder_migration_plan(&nas, &[], &rclone_program())
+        .unwrap();
+    assert!(script.contains("copyto nas:Photos/2019/a.pdf"), "{script}");
+    let second = store
+        .scan_folders("nas", &fixture.tree_rclone())
+        .await
+        .unwrap();
+    // Pruning drops the first scan's rows even though they list the approved file:
+    // plan reads only the latest scan.
+    let script = store
+        .folder_migration_plan(&nas, &[], &rclone_program())
+        .unwrap();
+    assert!(script.contains("copyto nas:Photos/2019/a.pdf"), "{script}");
+    assert_eq!(file_rows_per_scan(&store), [(first.id, 0), (second.id, 2)]);
+}
+
+#[tokio::test]
+async fn pruning_touches_only_the_scanned_remote() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    let other = fixture.fake_rclone(
+        r#"import json
+print(json.dumps([{"Path":"Docs/x.txt","IsDir":False,"Size":3}]))
+"#,
+    );
+    let elsewhere = store.scan_folders("other", &other).await.unwrap();
+    let first = store
+        .scan_folders("nas", &fixture.tree_rclone())
+        .await
+        .unwrap();
+    let second = store
+        .scan_folders("nas", &fixture.tree_rclone())
+        .await
+        .unwrap();
+    assert_eq!(
+        file_rows_per_scan(&store),
+        [(elsewhere.id, 1), (first.id, 0), (second.id, 2)]
+    );
+}
+
 #[test]
 fn mixed_mappings_take_no_jd_id_and_plan_no_target() {
     let fixture = Fixture::new();
