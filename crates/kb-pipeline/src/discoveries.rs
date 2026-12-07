@@ -3,7 +3,7 @@ use std::path::Path;
 
 /// Append low-confidence discoveries to today's daily note for user review.
 ///
-/// A daily note that cannot be written is logged and left as it was.
+/// A daily note that cannot be read or written is logged and left as it was.
 ///
 /// # Errors
 /// Returns the `journal` role's error when today's daily note has no folder.
@@ -21,7 +21,14 @@ pub fn surface_discoveries(
     let section = format_discoveries(discoveries);
 
     if path.exists() {
-        let content = fs::read_to_string(&path).unwrap_or_default();
+        // An unreadable note is left alone: writing would replace it with just this section.
+        let content = match fs::read_to_string(&path) {
+            Ok(content) => content,
+            Err(e) => {
+                tracing::warn!(path = %path.display(), error = %e, "cannot read the daily note for KB discoveries");
+                return Ok(());
+            }
+        };
         if content.contains("## KB Discoveries") {
             // Already has section — replace it
             let before = content
@@ -89,4 +96,38 @@ pub enum Discovery {
         key: String,
         value: String,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discoveries_leave_an_unreadable_daily_note_untouched() {
+        let root =
+            std::env::temp_dir().join(format!("kb-pipeline-discoveries-{}", std::process::id()));
+        let journal = root.join("00-09 System/00 Management/00.03 Journal");
+        fs::create_dir_all(&journal).unwrap();
+        fs::write(
+            root.join(pasta_common::vault::REGISTRY_FILE),
+            r#"{"entries":[{"jd_id":"00.03","label":"Journal","state":"management","role":"journal"}]}"#,
+        )
+        .unwrap();
+        let vault = pasta_common::vault::Vault::new(&root);
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let note = vault.daily_note(&today).unwrap();
+        // Not UTF-8, so it cannot be read as text.
+        let bytes = b"# Today\n\xff\xfe notes\n".to_vec();
+        fs::write(&note, &bytes).unwrap();
+
+        let found = [Discovery::NewPerson {
+            name: "Ada".to_string(),
+            source: "gitlab".to_string(),
+            identifier: "ada".to_string(),
+        }];
+        surface_discoveries(&vault, &found).unwrap();
+
+        assert_eq!(fs::read(&note).unwrap(), bytes);
+        let _ = fs::remove_dir_all(&root);
+    }
 }

@@ -261,8 +261,9 @@ fn adopt_new_cards(
             list_id = card.id_list,
             desc = card.desc,
         );
-        if std::fs::write(&path, body).is_ok() {
-            stats.adopted += 1;
+        match std::fs::write(&path, body) {
+            Ok(()) => stats.adopted += 1,
+            Err(e) => log("trello", &format!("cannot write {}: {e}", path.display())),
         }
     }
 }
