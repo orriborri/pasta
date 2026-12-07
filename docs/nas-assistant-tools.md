@@ -57,7 +57,9 @@ The caller must qualify source IDs with account/chat identity.
 
 Optional `--jd-id NN.NN --registry /vault/path/to/jdex-registry.json` validates
 exact string IDs against the existing exported registry. Validation preserves
-leading zeros and rejects duplicate IDs. Registry membership is not permission
+leading zeros and rejects duplicate IDs. A task accepts only an `approved` or
+`management` entry; a proposed, retired or stateless entry is refused with its
+state named, as is an ID with a pending proposal. Registry membership is not permission
 to auto-file or label email. The CLI records an explicitly supplied classification;
 it does not infer it, allocate IDs, or grant approval based on confidence.
 
