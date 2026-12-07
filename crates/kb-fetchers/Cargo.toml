@@ -22,7 +22,6 @@ tempfile = "3"
 
 [dev-dependencies]
 pasta-assistant = { path = "../assistant" }
-pasta-common = { path = "../common", features = ["test-util"] }
 
 [lints]
 workspace = true
