@@ -909,7 +909,7 @@ fn file_rows_per_scan(store: &Store) -> Vec<(i64, usize)> {
 }
 
 #[tokio::test]
-async fn rescan_drops_the_file_rows_of_an_older_scan_nothing_refers_to() {
+async fn rescan_drops_the_file_rows_of_the_older_scan() {
     let fixture = Fixture::new();
     let mut store = fixture.store();
     let first = store
@@ -929,7 +929,7 @@ async fn rescan_drops_the_file_rows_of_an_older_scan_nothing_refers_to() {
 }
 
 #[tokio::test]
-async fn approved_file_keeps_the_scans_that_list_it_through_rescans_and_plan() {
+async fn approved_file_survives_rescan_pruning_and_still_plans() {
     let fixture = Fixture::new();
     let mut store = fixture.store();
     let nas = nas_with(&fixture, &[JD_PHOTOS]);
@@ -946,12 +946,13 @@ async fn approved_file_keeps_the_scans_that_list_it_through_rescans_and_plan() {
         .scan_folders("nas", &fixture.tree_rclone())
         .await
         .unwrap();
-    // Both scans list the approved file, so both keep their rows; plan still reads the latest.
+    // Pruning drops the first scan's rows even though they list the approved file:
+    // plan reads only the latest scan.
     let script = store
         .folder_migration_plan(&nas, &[], &rclone_program())
         .unwrap();
     assert!(script.contains("copyto nas:Photos/2019/a.pdf"), "{script}");
-    assert_eq!(file_rows_per_scan(&store), [(first.id, 2), (second.id, 2)]);
+    assert_eq!(file_rows_per_scan(&store), [(first.id, 0), (second.id, 2)]);
 }
 
 #[tokio::test]
