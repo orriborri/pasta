@@ -1,5 +1,6 @@
 use serde::Deserialize;
 use std::collections::HashMap;
+use std::fmt;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -156,7 +157,7 @@ pub struct BinaryConfig {
     pub kiro_cli: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(default)]
 pub struct GogConfig {
     /// Durable Gmail originals, separate from disposable KB indexes.
@@ -214,7 +215,7 @@ impl Default for FilesConfig {
 /// Trello board sync. Credentials come from here or, when empty, from the
 /// `TRELLO_API_KEY` / `TRELLO_TOKEN` / `TRELLO_BOARD_ID` environment variables —
 /// prefer the env vars, since `config.toml` is plaintext on disk.
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Clone, Deserialize, Default)]
 #[serde(default)]
 pub struct TrelloConfig {
     pub enabled: bool,
@@ -225,6 +226,45 @@ pub struct TrelloConfig {
     /// Push the full task body into the card description. Off by default: task
     /// bodies contain verbatim Slack/Gmail/GitLab content.
     pub sync_description: bool,
+}
+
+/// Debug stand-in for a secret: `None` when unset, `<redacted>` otherwise.
+struct Secret<'a>(&'a str);
+
+impl fmt::Debug for Secret<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0.is_empty() {
+            f.write_str("None")
+        } else {
+            f.write_str("<redacted>")
+        }
+    }
+}
+
+impl fmt::Debug for GogConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GogConfig")
+            .field("gmail_evidence_dir", &self.gmail_evidence_dir)
+            .field("account", &self.account)
+            .field("credentials_file", &self.credentials_file)
+            .field("keyring_backend", &self.keyring_backend)
+            .field("keyring_password", &Secret(&self.keyring_password))
+            .field("home", &self.home)
+            .field("calendar_ids", &self.calendar_ids)
+            .finish()
+    }
+}
+
+impl fmt::Debug for TrelloConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TrelloConfig")
+            .field("enabled", &self.enabled)
+            .field("api_key", &Secret(&self.api_key))
+            .field("token", &Secret(&self.token))
+            .field("board_id", &self.board_id)
+            .field("sync_description", &self.sync_description)
+            .finish()
+    }
 }
 
 // --- Defaults ---
@@ -409,4 +449,39 @@ board_id = ""
 sync_description = false
 "#
     .to_string()
+}
+
+#[cfg(test)]
+mod secret_redaction_tests {
+    use super::{GogConfig, TrelloConfig};
+
+    #[test]
+    fn gog_config_debug_output_hides_the_keyring_password() {
+        let cfg = GogConfig {
+            keyring_password: "gog-keyring-secret".to_string(),
+            account: "owner-account".to_string(),
+            ..GogConfig::default()
+        };
+        let shown = format!("{cfg:?}");
+        assert!(!shown.contains("gog-keyring-secret"), "{shown}");
+        assert!(shown.contains("keyring_password: <redacted>"), "{shown}");
+        assert!(shown.contains("owner-account"), "{shown}");
+    }
+
+    #[test]
+    fn trello_config_debug_output_hides_the_api_key_and_token() {
+        let cfg = TrelloConfig {
+            enabled: true,
+            api_key: "trello-api-key-secret".to_string(),
+            token: "trello-token-secret".to_string(),
+            board_id: "board-abc".to_string(),
+            sync_description: false,
+        };
+        let shown = format!("{cfg:?}");
+        assert!(!shown.contains("trello-api-key-secret"), "{shown}");
+        assert!(!shown.contains("trello-token-secret"), "{shown}");
+        assert!(shown.contains("api_key: <redacted>"), "{shown}");
+        assert!(shown.contains("token: <redacted>"), "{shown}");
+        assert!(shown.contains("board-abc"), "{shown}");
+    }
 }

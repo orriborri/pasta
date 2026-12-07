@@ -1,8 +1,10 @@
 import importlib.util
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 import sys
 
 SCRIPT = (
@@ -101,6 +103,42 @@ class RawInboxCaptureTests(unittest.TestCase):
                     source="test-agent",
                     text="   ",
                 )
+
+
+class ResolveVaultConfigTests(unittest.TestCase):
+    """The config lookup honours PASTA_CONFIG like pasta_common::config_path."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        root = Path(self._tmp.name)
+        # HOME points at an empty directory so no test reads the real ~/.pasta.
+        self.home = root / "home"
+        self.home.mkdir()
+        env = mock.patch.dict(os.environ, {"HOME": str(self.home)})
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("PASTA_CONFIG", None)
+        os.environ.pop("PASTA_VAULT_PATH", None)
+
+    def test_reads_the_vault_path_from_the_file_named_by_pasta_config(self):
+        root = Path(self._tmp.name)
+        config = root / "elsewhere" / "scratch.toml"
+        config.parent.mkdir()
+        config.write_text(f'[general]\nvault_path = "{root / "vault"}"\n', encoding="utf-8")
+        os.environ["PASTA_CONFIG"] = str(config)
+
+        self.assertEqual(capture_mod.resolve_vault(None), (root / "vault").resolve())
+
+    def test_empty_pasta_config_falls_back_to_the_default_path(self):
+        root = Path(self._tmp.name)
+        (self.home / ".pasta").mkdir()
+        (self.home / ".pasta" / "config.toml").write_text(
+            f'[general]\nvault_path = "{root / "default-vault"}"\n', encoding="utf-8"
+        )
+        os.environ["PASTA_CONFIG"] = ""
+
+        self.assertEqual(capture_mod.resolve_vault(None), (root / "default-vault").resolve())
 
 
 if __name__ == "__main__":
