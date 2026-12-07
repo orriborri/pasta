@@ -244,7 +244,7 @@ mod tests {
         )
         .unwrap();
 
-        let embedder = Arc::new(Embedder::Ollama);
+        let embedder = Arc::new(Embedder::Ollama(kb_core::EmbeddingConfig::default()));
         let err = generate_daily(&Vault::new(&dir), embedder)
             .await
             .unwrap_err();

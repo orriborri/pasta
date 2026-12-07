@@ -173,8 +173,8 @@ async fn cmd_sync(source_filter: Option<&str>) -> Result<()> {
         || kb_sync::default_sources().into_iter().collect(),
         |list| list.split(',').collect(),
     );
-    let embedder = Arc::new(Embedder::init().await?);
-    let model = embedder.model_name();
+    let embedder = Arc::new(Embedder::init(&pasta_common::config::get().embedding).await?);
+    let model = embedder.model_name().to_string();
     let count = kb_sync::run(&sources, embedder).await?;
     if count == 0 {
         println!("No new records to sync.");
@@ -185,7 +185,7 @@ async fn cmd_sync(source_filter: Option<&str>) -> Result<()> {
 }
 
 async fn cmd_search(config: &KbConfig, query: &str, limit: usize) -> Result<()> {
-    let embedder = Arc::new(Embedder::init().await?);
+    let embedder = Arc::new(Embedder::init(&pasta_common::config::get().embedding).await?);
     let outcome = kb_query::search(
         config,
         embedder,
@@ -255,8 +255,8 @@ fn cmd_changes(
 
 /// Rebuild every derived index from Parquet.
 async fn cmd_reindex() -> Result<()> {
-    let embedder = Arc::new(Embedder::init().await?);
-    let model = embedder.model_name();
+    let embedder = Arc::new(Embedder::init(&pasta_common::config::get().embedding).await?);
+    let model = embedder.model_name().to_string();
     let report = kb_sync::rebuild(RebuildScope::All, embedder).await?;
     if report.records == 0 {
         println!("No records in Parquet to reindex.");
@@ -268,8 +268,8 @@ async fn cmd_reindex() -> Result<()> {
 
 /// Rebuild every derived index from Parquet, after the evidence pipeline runs.
 async fn cmd_reprocess() -> Result<()> {
-    let embedder = Arc::new(Embedder::init().await?);
-    let model = embedder.model_name();
+    let embedder = Arc::new(Embedder::init(&pasta_common::config::get().embedding).await?);
+    let model = embedder.model_name().to_string();
     let report = kb_sync::rebuild(RebuildScope::All, embedder).await?;
     if report.records == 0 {
         println!("No records in Parquet to reprocess.");
@@ -430,7 +430,7 @@ fn cmd_timeline(config: &KbConfig, entity: &str, limit: usize, json: bool) -> Re
 
 /// Rebuild only the evidence graph from Parquet. Nothing is re-embedded.
 async fn cmd_graph_rebuild() -> Result<()> {
-    let embedder = Arc::new(Embedder::init().await?);
+    let embedder = Arc::new(Embedder::init(&pasta_common::config::get().embedding).await?);
     let report = kb_sync::rebuild(RebuildScope::GraphOnly, embedder).await?;
     if report.records == 0 {
         println!("No records in Parquet to build a graph from.");
@@ -444,7 +444,7 @@ async fn cmd_graph_rebuild() -> Result<()> {
 }
 
 async fn cmd_serve(config: &KbConfig, port: u16) -> Result<()> {
-    let embedder = Arc::new(Embedder::init().await?);
+    let embedder = Arc::new(Embedder::init(&pasta_common::config::get().embedding).await?);
 
     let cfg = config.clone();
     let app = Router::new()

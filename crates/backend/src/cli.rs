@@ -8,7 +8,7 @@ use kb_storage::Embedder;
 use pasta_common::vault::Vault;
 
 pub async fn daily() -> anyhow::Result<()> {
-    let embedder = Arc::new(Embedder::init().await?);
+    let embedder = Arc::new(Embedder::init(&pasta_common::config::get().embedding).await?);
     crate::vault_organize::generate_daily(&Vault::from_config(), embedder).await?;
     Ok(())
 }
@@ -49,7 +49,7 @@ pub async fn route_tasks() -> anyhow::Result<()> {
     }
 
     // Run the sync routing logic
-    let embedder = Arc::new(Embedder::init().await?);
+    let embedder = Arc::new(Embedder::init(&pasta_common::config::get().embedding).await?);
     crate::fetchers::vault_manager::route_new_tasks_semantic(&vault, embedder).await;
     eprintln!("  ✓ Route tasks complete");
     Ok(())
