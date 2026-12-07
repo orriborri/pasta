@@ -81,7 +81,7 @@ fn registry_preserves_string_ids_and_rejects_invalid_or_duplicate_ids() {
     std::fs::write(&path, r#"{"entries":[{"jd_id":"00.01","label":"Inbox"}]}"#).unwrap();
     assert!(pasta_assistant::Registry::load(&path)
         .unwrap()
-        .contains("00.01"));
+        .contains_any_state("00.01"));
     for text in [
         r#"{"entries":[{"jd_id":0.01,"label":"Inbox"}]}"#,
         r#"{"entries":[{"jd_id":"0.01","label":"Inbox"}]}"#,
@@ -479,5 +479,284 @@ fn cli_proposes_then_only_the_reviewed_digest_approves_a_jd_id() {
     assert_eq!(std::fs::read_to_string(&backups[0]).unwrap(), before);
     pasta_assistant::Registry::load(&registry).unwrap();
 
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Runs the assistant binary against a shared database and returns its raw output.
+fn assistant(database: &Path, args: &[&str]) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_pasta-assistant"))
+        .arg("--database")
+        .arg(database)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn cli_task_accepts_only_approved_or_management_jd_ids() {
+    let dir = std::env::temp_dir().join(format!("pasta-task-jd-cli-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let registry = dir.join("jdex-registry.json");
+    std::fs::write(
+        &registry,
+        r#"{"entries":[
+            {"jd_id":"00.02","label":"Tasks","state":"management","role":"tasks"},
+            {"jd_id":"41.13","label":"Training","state":"approved"},
+            {"jd_id":"41.14","label":"Pilot","state":"proposed"},
+            {"jd_id":"41.15","label":"Old","state":"retired"},
+            {"jd_id":"41.16","label":"Blank"}
+        ]}"#,
+    )
+    .unwrap();
+    let database = dir.join("assistant.sqlite");
+    let evidence = Store::open(&database)
+        .unwrap()
+        .capture("telegram", "owner/chat/1", "Call the vet")
+        .unwrap();
+    let add = |key: &str, jd: &str| {
+        assistant(
+            &database,
+            &[
+                "task",
+                "--request-key",
+                key,
+                "--title",
+                "Call the vet",
+                "--evidence",
+                &evidence,
+                "--jd-id",
+                jd,
+                "--registry",
+                registry.to_str().unwrap(),
+            ],
+        )
+    };
+    for (key, jd, state) in [
+        ("proposed", "41.14", "proposed"),
+        ("retired", "41.15", "retired"),
+        ("stateless", "41.16", "no state"),
+    ] {
+        let out = add(key, jd);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{jd} was accepted");
+        assert!(stderr.contains(jd) && stderr.contains(state), "{stderr}");
+    }
+    let missing = add("missing", "41.99");
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("not in the registry"));
+    assert!(
+        Store::open(&database)
+            .unwrap()
+            .next(Utc::now(), 10)
+            .unwrap()
+            .is_empty(),
+        "refused tasks must not be stored"
+    );
+
+    for (key, jd) in [("approved", "41.13"), ("management", "00.02")] {
+        let out = add(key, jd);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let task: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(task["jd_id"], jd);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn mcp_add_task_rejects_proposed_and_retired_jd_ids_with_their_state() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+    let dir = std::env::temp_dir().join(format!("pasta-task-jd-mcp-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let registry = dir.join("jdex-registry.json");
+    std::fs::write(
+        &registry,
+        r#"{"entries":[
+            {"jd_id":"41.13","label":"Training","state":"approved"},
+            {"jd_id":"41.14","label":"Pilot","state":"proposed"},
+            {"jd_id":"41.15","label":"Old","state":"retired"}
+        ]}"#,
+    )
+    .unwrap();
+    let database = dir.join("assistant.sqlite");
+    let evidence = Store::open(&database)
+        .unwrap()
+        .capture("telegram", "owner/chat/2", "Call the vet")
+        .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pasta-assistant"))
+        .args([
+            "--database",
+            database.to_str().unwrap(),
+            "mcp",
+            "--registry",
+        ])
+        .arg(&registry)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut call = |id: u64, method: &str, params: serde_json::Value| {
+        writeln!(
+            input,
+            "{}",
+            serde_json::json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
+        )
+        .unwrap();
+        input.flush().unwrap();
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        serde_json::from_str::<serde_json::Value>(&line).unwrap()
+    };
+    call(
+        1,
+        "initialize",
+        serde_json::json!({"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1"}}),
+    );
+    let mut add = |id: u64, key: &str, jd: &str| {
+        call(
+            id,
+            "tools/call",
+            serde_json::json!({"name":"add_task","arguments":{"request_key":key,"title":"Call the vet","evidence_id":evidence,"jd_id":jd,"priority":1}}),
+        )
+    };
+    for (id, key, jd, state) in [
+        (2, "proposed", "41.14", "proposed"),
+        (3, "retired", "41.15", "retired"),
+    ] {
+        let response = add(id, key, jd);
+        let message = response["error"]["message"].as_str().unwrap_or_default();
+        assert!(
+            response["error"].is_object(),
+            "{jd} was accepted: {response}"
+        );
+        assert!(message.contains(jd) && message.contains(state), "{message}");
+    }
+    let accepted = add(4, "approved", "41.13");
+    assert_eq!(
+        accepted["result"]["structuredContent"]["result"]["jd_id"], "41.13",
+        "{accepted}"
+    );
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(
+        Store::open(&database)
+            .unwrap()
+            .next(Utc::now(), 10)
+            .unwrap()
+            .len(),
+        1
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn cli_task_on_a_proposed_jd_id_works_once_the_owner_approves_it() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let dir = std::env::temp_dir().join(format!("pasta-task-jd-flow-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let registry = dir.join("jdex-registry.json");
+    std::fs::write(
+        &registry,
+        "{\n  \"entries\": [\n    {\"jd_id\": \"41.13\", \"label\": \"Training\", \"state\": \"approved\"}\n  ]\n}\n",
+    )
+    .unwrap();
+    let database = dir.join("assistant.sqlite");
+    let evidence = Store::open(&database)
+        .unwrap()
+        .capture("telegram", "owner/chat/3", "Book the pilot briefing")
+        .unwrap();
+    let registry_arg = registry.to_str().unwrap();
+    let task_args = |key: &'static str| -> Vec<&str> {
+        vec![
+            "task",
+            "--request-key",
+            key,
+            "--title",
+            "Book the pilot briefing",
+            "--evidence",
+            evidence.as_str(),
+            "--jd-id",
+            "41.14",
+            "--registry",
+            registry_arg,
+        ]
+    };
+    let propose = Command::new(env!("CARGO_BIN_EXE_pasta-assistant"))
+        .arg("--database")
+        .arg(&database)
+        .args(["registry", "propose", "--registry", registry_arg])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    propose
+        .stdin
+        .as_ref()
+        .unwrap()
+        .write_all(br#"{"request_key":"flow-1","jd_id":"41.14","label":"Pilot","rationale":"Pilot files fit no ID","examples":["Pilot/2026"]}"#)
+        .unwrap();
+    let propose = propose.wait_with_output().unwrap();
+    assert!(
+        propose.status.success(),
+        "{}",
+        String::from_utf8_lossy(&propose.stderr)
+    );
+    let proposal: serde_json::Value = serde_json::from_slice(&propose.stdout).unwrap();
+    let (id, digest) = (
+        proposal["id"].as_str().unwrap().to_owned(),
+        proposal["digest"].as_str().unwrap().to_owned(),
+    );
+
+    let refused = assistant(&database, &task_args("flow-task"));
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("proposed"));
+
+    let approve = assistant(
+        &database,
+        &[
+            "registry",
+            "approve",
+            &id,
+            "--digest",
+            &digest,
+            "--registry",
+            registry_arg,
+        ],
+    );
+    assert!(
+        approve.status.success(),
+        "{}",
+        String::from_utf8_lossy(&approve.stderr)
+    );
+
+    let first = assistant(&database, &task_args("flow-task"));
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let retry = assistant(&database, &task_args("flow-task"));
+    assert!(
+        retry.status.success(),
+        "{}",
+        String::from_utf8_lossy(&retry.stderr)
+    );
+    let (first, retry): (serde_json::Value, serde_json::Value) = (
+        serde_json::from_slice(&first.stdout).unwrap(),
+        serde_json::from_slice(&retry.stdout).unwrap(),
+    );
+    assert_eq!(first["id"], retry["id"]);
+    assert_eq!(first["jd_id"], "41.14");
     std::fs::remove_dir_all(dir).unwrap();
 }

@@ -511,9 +511,7 @@ async fn main() -> Result<()> {
                 let path = registry
                     .as_ref()
                     .ok_or_else(|| anyhow::anyhow!("--jd-id requires --registry"))?;
-                if !Registry::load(path)?.contains(id) {
-                    bail!("JD ID is not in the registry: {id}");
-                }
+                store.require_task_jd(&Registry::load(path)?, id)?;
             }
             serde_json::to_value(store.add_task(
                 &request_key,
