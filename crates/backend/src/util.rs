@@ -5,21 +5,24 @@ use std::path::PathBuf;
 
 pub fn log_dir() -> PathBuf {
     let dir = PathBuf::from("./logs");
-    fs::create_dir_all(&dir).ok();
+    // Callers cannot take an error here, so report it on stderr.
+    if let Err(e) = fs::create_dir_all(&dir) {
+        eprintln!("cannot create log dir {}: {e}", dir.display());
+    }
     dir
 }
 
 pub fn log(agent: &str, msg: &str) {
     let path = log_dir().join("scheduler.log");
     if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
-        writeln!(
+        // A line that fails to write has no log to report itself to.
+        let _ = writeln!(
             f,
             "[{}] [{}] {}",
             Local::now().format("%Y-%m-%d %H:%M:%S"),
             agent,
             msg
-        )
-        .ok();
+        );
     }
 }
 

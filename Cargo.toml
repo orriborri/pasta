@@ -28,10 +28,15 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
+# crates/common and crates/backend do not inherit these yet (pedantic and
+# nursery would fire there); each repeats the extra rules below in its own
+# `[lints.clippy]`, so add any new rule there too.
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
 nursery = { level = "warn", priority = -1 }
 module_name_repetitions = "allow"
+# Discarding a Result with `.ok();` hides failed writes; keep errors or say why ignoring is safe.
+unused_result_ok = "warn"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }

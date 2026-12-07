@@ -100,6 +100,10 @@ The system SHALL store triage patterns in `triage-patterns.json` in the Intake (
 - **WHEN** the daily-writer needs to suggest columns for untagged tasks
 - **THEN** it reads `triage-patterns.json` and matches against untagged task titles and sources
 
+#### Scenario: Patterns file cannot be read or parsed
+- **WHEN** `triage-patterns.json` exists but cannot be read or is not a valid patterns list
+- **THEN** loading reports an error naming the file, and the file is never overwritten
+
 ### Requirement: Initiative embeddings available for routing queries
 The system SHALL ensure initiative description content is indexed in LanceDB so that vector similarity search can match tasks against initiatives.
 

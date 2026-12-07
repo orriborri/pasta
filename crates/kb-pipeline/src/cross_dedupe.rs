@@ -49,12 +49,12 @@ impl PipelineStage for CrossSourceDedupeStage {
                 }
                 if other.content != merged.content {
                     use std::fmt::Write;
-                    write!(
+                    // Writing into a String cannot fail, so the result is dropped.
+                    let _ = write!(
                         merged.content,
                         "\n\n[via {}] {}",
                         other.source, other.content
-                    )
-                    .ok();
+                    );
                 }
             }
             result.push(merged);

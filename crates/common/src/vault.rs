@@ -39,7 +39,7 @@ impl Role {
     }
 }
 
-/// Why a role's folder could not be found.
+/// Why a role's folder, or a file kept in it, could not be used.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RoleError {
     /// The registry is missing, unreadable or breaks the role rules.
@@ -52,6 +52,9 @@ pub enum RoleError {
         id: String,
         source: JdError,
     },
+    /// The triage patterns file exists but cannot be read or parsed, or
+    /// cannot be written. A file that fails to load is never overwritten.
+    TriagePatterns { path: PathBuf, reason: String },
 }
 
 impl std::fmt::Display for RoleError {
@@ -72,6 +75,9 @@ impl std::fmt::Display for RoleError {
                 "the `{}` role's JD ID {id} has no usable folder: {source}",
                 role.as_str()
             ),
+            Self::TriagePatterns { path, reason } => {
+                write!(f, "cannot use triage patterns {}: {reason}", path.display())
+            }
         }
     }
 }
@@ -720,39 +726,53 @@ pub fn load_waiting(vault: &Vault) -> Vec<WaitingItem> {
 }
 
 /// Set the task's `priority:` frontmatter, leaving the body untouched.
-pub fn update_task_priority(task: &Task, new_priority: &str) {
-    rewrite_frontmatter(task, "priority", new_priority);
+///
+/// # Errors
+/// Returns the I/O error when the task file cannot be read or written.
+pub fn update_task_priority(task: &Task, new_priority: &str) -> std::io::Result<()> {
+    rewrite_frontmatter(task, "priority", new_priority)
 }
 
 /// Set a task's `status:` frontmatter, leaving the body untouched.
-fn rewrite_status(task: &Task, new_status: &str) {
-    rewrite_frontmatter(task, "status", new_status);
+fn rewrite_status(task: &Task, new_status: &str) -> std::io::Result<()> {
+    rewrite_frontmatter(task, "status", new_status)
 }
 
-fn rewrite_frontmatter(task: &Task, key: &str, value: &str) {
-    let Ok(content) = fs::read_to_string(&task.path) else {
-        return;
-    };
-    fs::write(&task.path, note::set(&content, key, value)).ok();
+fn rewrite_frontmatter(task: &Task, key: &str, value: &str) -> std::io::Result<()> {
+    let content = fs::read_to_string(&task.path)?;
+    fs::write(&task.path, note::set(&content, key, value))
 }
 
-pub fn close_task(task: &Task) {
-    rewrite_status(task, STATUS_DONE);
+/// Mark a task done.
+///
+/// # Errors
+/// Returns the I/O error when the task file cannot be read or written.
+pub fn close_task(task: &Task) -> std::io::Result<()> {
+    rewrite_status(task, STATUS_DONE)
 }
 
 /// Restore a task's previous status (undo for close/approve/reject).
-pub fn reopen_task(task: &Task) {
-    rewrite_status(task, &task.status);
+///
+/// # Errors
+/// Returns the I/O error when the task file cannot be read or written.
+pub fn reopen_task(task: &Task) -> std::io::Result<()> {
+    rewrite_status(task, &task.status)
 }
 
 /// Approve a pending task: it becomes active work.
-pub fn approve_task(task: &Task) {
-    rewrite_status(task, STATUS_OPEN);
+///
+/// # Errors
+/// Returns the I/O error when the task file cannot be read or written.
+pub fn approve_task(task: &Task) -> std::io::Result<()> {
+    rewrite_status(task, STATUS_OPEN)
 }
 
 /// Reject a pending task: hidden from task lists and not proposed again.
-pub fn reject_task(task: &Task) {
-    rewrite_status(task, STATUS_REJECTED);
+///
+/// # Errors
+/// Returns the I/O error when the task file cannot be read or written.
+pub fn reject_task(task: &Task) -> std::io::Result<()> {
+    rewrite_status(task, STATUS_REJECTED)
 }
 
 #[cfg(test)]
@@ -835,7 +855,7 @@ mod tests {
         let task = parse_task(&task_path).expect("task should parse");
         assert_eq!(task.path, task_path);
 
-        close_task(&task);
+        close_task(&task).unwrap();
 
         let updated = fs::read_to_string(&task_path).unwrap();
         assert!(
@@ -860,7 +880,7 @@ mod tests {
         assert!(task.is_pending());
         assert_eq!(task.path, task_path);
 
-        approve_task(&task);
+        approve_task(&task).unwrap();
 
         let updated = fs::read_to_string(&task_path).unwrap();
         assert!(
@@ -985,7 +1005,7 @@ mod tests {
         let scratch = ScratchDir::new("body_status");
         let task = write_task(scratch.path(), "lookalike.md", BODY_LOOKALIKE_TASK);
 
-        close_task(&task);
+        close_task(&task).unwrap();
 
         let out = fs::read_to_string(&task.path).unwrap();
         assert_eq!(out, "---\ntitle: Lookalike\nstatus: done\npriority: today\n---\nnotes\nstatus: maybe later\npriority: whenever\n");
@@ -996,7 +1016,7 @@ mod tests {
         let scratch = ScratchDir::new("body_priority");
         let task = write_task(scratch.path(), "lookalike.md", BODY_LOOKALIKE_TASK);
 
-        update_task_priority(&task, "backlog");
+        update_task_priority(&task, "backlog").unwrap();
 
         let out = fs::read_to_string(&task.path).unwrap();
         assert_eq!(out, "---\ntitle: Lookalike\nstatus: open\npriority: backlog\n---\nnotes\nstatus: maybe later\npriority: whenever\n");
@@ -1007,10 +1027,10 @@ mod tests {
         let scratch = ScratchDir::new("trailing_nl");
         let task = write_task(scratch.path(), "nl.md", "---\nstatus: open\n---\nbody\n");
 
-        close_task(&task);
+        close_task(&task).unwrap();
         assert!(fs::read_to_string(&task.path).unwrap().ends_with("body\n"));
 
-        update_task_priority(&task, "today");
+        update_task_priority(&task, "today").unwrap();
         assert!(fs::read_to_string(&task.path).unwrap().ends_with("body\n"));
     }
 
@@ -1023,7 +1043,7 @@ mod tests {
             "---\ntitle: No priority\nstatus: open\n---\nstatus: maybe\n",
         );
 
-        update_task_priority(&task, "today");
+        update_task_priority(&task, "today").unwrap();
 
         let out = fs::read_to_string(&task.path).unwrap();
         assert_eq!(
@@ -1271,6 +1291,74 @@ mod tests {
     }
 
     #[test]
+    fn triage_patterns_refuse_to_overwrite_a_file_that_does_not_parse() {
+        let scratch = ScratchDir::new("triage_corrupt");
+        roles_tree(scratch.path());
+        let vault = Vault::new(scratch.path());
+        let path = vault.triage_patterns_path().unwrap();
+        let damaged = "[{\"source\": \"gmail\", \"keywords\": [";
+        fs::write(&path, damaged).unwrap();
+
+        let err = load_triage_patterns(&vault).unwrap_err();
+        assert!(err.to_string().contains("triage-patterns.json"), "{err}");
+
+        let pattern = TriagePattern {
+            source: "gmail".to_string(),
+            keywords: vec!["invoice".to_string()],
+            column: "today".to_string(),
+            hits: 1,
+            misses: 0,
+            last_updated: "2026-12-06".to_string(),
+        };
+        assert!(save_triage_patterns(&vault, &[pattern]).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), damaged);
+    }
+
+    #[test]
+    fn triage_patterns_survive_reruns_and_a_missing_file_loads_empty() {
+        let scratch = ScratchDir::new("triage_rerun");
+        roles_tree(scratch.path());
+        let vault = Vault::new(scratch.path());
+        assert!(load_triage_patterns(&vault).unwrap().is_empty());
+
+        let pattern = TriagePattern {
+            source: "gmail".to_string(),
+            keywords: vec!["invoice".to_string()],
+            column: "today".to_string(),
+            hits: 2,
+            misses: 1,
+            last_updated: "2026-12-06".to_string(),
+        };
+        save_triage_patterns(&vault, std::slice::from_ref(&pattern)).unwrap();
+        save_triage_patterns(&vault, std::slice::from_ref(&pattern)).unwrap();
+
+        let loaded = load_triage_patterns(&vault).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].source, "gmail");
+        assert_eq!(loaded[0].keywords, ["invoice"]);
+        assert_eq!((loaded[0].hits, loaded[0].misses), (2, 1));
+    }
+
+    #[test]
+    fn triage_patterns_treat_an_empty_file_as_damaged_and_read_crlf_files() {
+        let scratch = ScratchDir::new("triage_edges");
+        roles_tree(scratch.path());
+        let vault = Vault::new(scratch.path());
+        let path = vault.triage_patterns_path().unwrap();
+
+        fs::write(&path, "").unwrap();
+        assert!(load_triage_patterns(&vault).is_err());
+        assert!(save_triage_patterns(&vault, &[]).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "");
+
+        let crlf = "[\r\n  {\"source\": \"gmail\", \"keywords\": [\"invoice\"], \"column\": \"today\",\r\n   \"hits\": 1, \"misses\": 0, \"last_updated\": \"2026-12-06\"}\r\n]\r\n";
+        fs::write(&path, crlf).unwrap();
+        let loaded = load_triage_patterns(&vault).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].keywords, ["invoice"]);
+    }
+
+    #[test]
     fn registry_roles_reject_two_holders_of_one_role() {
         let two = r#"{"entries":[
             {"jd_id":"00.02","label":"Tasks","state":"management","role":"tasks"},
@@ -1510,26 +1598,49 @@ pub struct TriagePattern {
     pub last_updated: String,
 }
 
+/// Read the triage patterns file. A missing file means none saved yet; a file
+/// that exists but cannot be read or parsed is an error, never an empty list.
+fn read_triage_patterns(path: &Path) -> Result<Vec<TriagePattern>, RoleError> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => {
+            return Err(RoleError::TriagePatterns {
+                path: path.to_path_buf(),
+                reason: format!("cannot read it: {e}"),
+            })
+        }
+    };
+    serde_json::from_str(&text).map_err(|e| RoleError::TriagePatterns {
+        path: path.to_path_buf(),
+        reason: format!("not a triage patterns list: {e}"),
+    })
+}
+
 /// The saved triage patterns. A missing file means none saved yet.
 ///
 /// # Errors
-/// Returns [`RoleError`] when the `intake` role has no usable folder.
+/// Returns [`RoleError`] when the `intake` role has no usable folder, or when
+/// the triage patterns file exists but cannot be read or parsed.
 pub fn load_triage_patterns(vault: &Vault) -> Result<Vec<TriagePattern>, RoleError> {
-    let path = vault.triage_patterns_path()?;
-    Ok(fs::read_to_string(path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default())
+    read_triage_patterns(&vault.triage_patterns_path()?)
 }
 
 /// Save the triage patterns into the `intake` folder.
 ///
 /// # Errors
-/// Returns [`RoleError`] when the `intake` role has no usable folder.
+/// Returns [`RoleError`] when the `intake` role has no usable folder, when the
+/// existing triage patterns file cannot be loaded (it is left unchanged), or
+/// when the new file cannot be written.
 pub fn save_triage_patterns(vault: &Vault, patterns: &[TriagePattern]) -> Result<(), RoleError> {
     let path = vault.triage_patterns_path()?;
-    if let Ok(json) = serde_json::to_string_pretty(patterns) {
-        fs::write(path, json).ok();
-    }
-    Ok(())
+    read_triage_patterns(&path)?;
+    let json = serde_json::to_string_pretty(patterns).map_err(|e| RoleError::TriagePatterns {
+        path: path.clone(),
+        reason: format!("cannot encode the patterns: {e}"),
+    })?;
+    fs::write(&path, json).map_err(|e| RoleError::TriagePatterns {
+        path,
+        reason: format!("cannot write it: {e}"),
+    })
 }

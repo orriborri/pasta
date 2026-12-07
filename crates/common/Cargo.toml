@@ -14,3 +14,8 @@ chrono = { workspace = true }
 dirs = { workspace = true }
 toml = { workspace = true }
 kb-core = { path = "../kb-core" }
+
+# Not on the workspace lints (pedantic and nursery stay off here), but the
+# discarded-Result lint still applies.
+[lints.clippy]
+unused_result_ok = "warn"

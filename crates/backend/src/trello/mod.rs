@@ -53,20 +53,31 @@ impl TaskFile {
         note::value(&self.content, "title").unwrap_or_default()
     }
 
+    /// Write the in-memory content to disk. A failed write is logged with the
+    /// path and the run goes on, like the other per-card failures.
+    fn save(&self) {
+        if let Err(e) = std::fs::write(&self.path, &self.content) {
+            log(
+                "trello",
+                &format!("cannot write {}: {e}", self.path.display()),
+            );
+        }
+    }
+
     /// Apply an edit to both memory and disk, so later phases see current state.
     fn set(&mut self, key: &str, value: &str) {
         self.content = note::set(&self.content, key, value);
-        std::fs::write(&self.path, &self.content).ok();
+        self.save();
     }
 
     fn set_column_tag(&mut self, tag: &str) {
         self.content = vault::set_column_tag(&self.content, tag);
-        std::fs::write(&self.path, &self.content).ok();
+        self.save();
     }
 
     fn clear(&mut self, key: &str) {
         self.content = note::remove(&self.content, key);
-        std::fs::write(&self.path, &self.content).ok();
+        self.save();
     }
 }
 
@@ -250,8 +261,9 @@ fn adopt_new_cards(
             list_id = card.id_list,
             desc = card.desc,
         );
-        if std::fs::write(&path, body).is_ok() {
-            stats.adopted += 1;
+        match std::fs::write(&path, body) {
+            Ok(()) => stats.adopted += 1,
+            Err(e) => log("trello", &format!("cannot write {}: {e}", path.display())),
         }
     }
 }

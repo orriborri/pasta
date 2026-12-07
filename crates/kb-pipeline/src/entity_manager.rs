@@ -56,7 +56,9 @@ impl EntityManager {
                     }
                 }
             } else if self.is_internal(ids) {
-                Self::create_people_file(&self.people_dir, &path, name, ids);
+                if !Self::create_people_file(&self.people_dir, &path, name, ids) {
+                    continue;
+                }
                 created += 1;
                 let source = ids.primary_source();
                 let identifier = ids.primary_value();
@@ -145,22 +147,26 @@ impl EntityManager {
         self.allowlist.slack_is_internal && (ids.slack.is_some() || ids.slack_id.is_some())
     }
 
-    fn create_people_file(people_dir: &Path, path: &Path, name: &str, ids: &PersonIds) {
-        fs::create_dir_all(people_dir).ok();
+    /// Write a new People/ file. Returns false, after logging, when it was not written.
+    fn create_people_file(people_dir: &Path, path: &Path, name: &str, ids: &PersonIds) -> bool {
+        // Writing into a String cannot fail, so the results are dropped.
         let mut fm = String::from("---\n");
-        writeln!(fm, "gitlab: \"{}\"", ids.gitlab.as_deref().unwrap_or("")).ok();
-        writeln!(fm, "slack: \"{}\"", ids.slack.as_deref().unwrap_or("")).ok();
-        writeln!(
+        let _ = writeln!(fm, "gitlab: \"{}\"", ids.gitlab.as_deref().unwrap_or(""));
+        let _ = writeln!(fm, "slack: \"{}\"", ids.slack.as_deref().unwrap_or(""));
+        let _ = writeln!(
             fm,
             "slack_id: \"{}\"",
             ids.slack_id.as_deref().unwrap_or("")
-        )
-        .ok();
-        writeln!(fm, "linear: \"{}\"", ids.linear.as_deref().unwrap_or("")).ok();
-        writeln!(fm, "email: \"{}\"", ids.email.as_deref().unwrap_or("")).ok();
+        );
+        let _ = writeln!(fm, "linear: \"{}\"", ids.linear.as_deref().unwrap_or(""));
+        let _ = writeln!(fm, "email: \"{}\"", ids.email.as_deref().unwrap_or(""));
         fm.push_str("---\n");
-        writeln!(fm, "# {name}\n\n## Context\n").ok();
-        fs::write(path, fm).ok();
+        let _ = writeln!(fm, "# {name}\n\n## Context\n");
+        let written = fs::create_dir_all(people_dir).and_then(|()| fs::write(path, fm));
+        if let Err(e) = &written {
+            tracing::warn!(path = %path.display(), error = %e, "cannot write new person file");
+        }
+        written.is_ok()
     }
 
     /// Add missing identifiers to an existing People/ file. Never overwrites non-empty fields.
@@ -195,7 +201,10 @@ impl EntityManager {
         }
 
         if changed {
-            fs::write(path, lines.join("\n")).ok();
+            if let Err(e) = fs::write(path, lines.join("\n")) {
+                tracing::warn!(path = %path.display(), error = %e, "cannot update person file");
+                return false;
+            }
         }
         changed
     }
