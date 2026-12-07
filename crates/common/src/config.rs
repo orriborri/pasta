@@ -453,7 +453,7 @@ sync_description = false
 
 #[cfg(test)]
 mod secret_redaction_tests {
-    use super::{GogConfig, TrelloConfig};
+    use super::{AppConfig, GogConfig, TrelloConfig};
 
     #[test]
     fn gog_config_debug_output_hides_the_keyring_password() {
@@ -483,5 +483,21 @@ mod secret_redaction_tests {
         assert!(shown.contains("api_key: <redacted>"), "{shown}");
         assert!(shown.contains("token: <redacted>"), "{shown}");
         assert!(shown.contains("board-abc"), "{shown}");
+    }
+
+    #[test]
+    fn app_config_debug_output_hides_nested_secrets() {
+        let mut cfg = AppConfig::default();
+        cfg.gog.keyring_password = "gog-keyring-secret".to_string();
+        cfg.trello.api_key = "trello-api-key-secret".to_string();
+        cfg.trello.token = "trello-token-secret".to_string();
+        let shown = format!("{cfg:?}");
+        for secret in [
+            "gog-keyring-secret",
+            "trello-api-key-secret",
+            "trello-token-secret",
+        ] {
+            assert!(!shown.contains(secret), "{shown}");
+        }
     }
 }

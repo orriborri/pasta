@@ -140,6 +140,15 @@ class ResolveVaultConfigTests(unittest.TestCase):
 
         self.assertEqual(capture_mod.resolve_vault(None), (root / "default-vault").resolve())
 
+    def test_missing_vault_error_names_the_file_from_pasta_config(self):
+        config = Path(self._tmp.name) / "missing.toml"
+        os.environ["PASTA_CONFIG"] = str(config)
+
+        with self.assertRaises(capture_mod.CaptureError) as caught:
+            capture_mod.resolve_vault(None)
+        self.assertIn(str(config), str(caught.exception))
+        self.assertNotIn("~/.pasta", str(caught.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -59,7 +59,7 @@ def resolve_vault(explicit: Path | None) -> Path:
 
     raise CaptureError(
         "Pasta vault not configured; pass --vault, set PASTA_VAULT_PATH, "
-        "or configure [general].vault_path in ~/.pasta/config.toml"
+        f"or configure [general].vault_path in {config}"
     )
 
 
