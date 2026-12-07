@@ -23,7 +23,7 @@ The system SHALL prevent multiple daemon instances from running concurrently usi
 
 #### Scenario: Log cleanup resolves absolute path
 - **WHEN** vault maintenance runs `cleanup_old_logs`
-- **THEN** it uses the pasta project root (derived from the binary location or config) to find `logs/`, not the process CWD
+- **THEN** it uses the config file's directory (`~/.pasta` by default, or the directory of `$PASTA_CONFIG`) to find `logs/`, not the process CWD
 
 ### Requirement: Lock file uses flock not PID
 The lock mechanism SHALL use `flock(LOCK_EX | LOCK_NB)` rather than writing a PID to the file.
