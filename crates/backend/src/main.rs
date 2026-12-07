@@ -15,6 +15,7 @@ use std::sync::Arc;
 use tokio::net::UnixListener;
 use tracing_subscriber::{fmt, prelude::*, EnvFilter};
 
+use anyhow::Context;
 use kb_storage::Embedder;
 use state::AppState;
 use util::{log, log_dir};
@@ -29,10 +30,12 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let log_level = &pasta_common::config::get().general.log_level;
+    let log_path = log_dir().join("tracing.log");
     let log_file = fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(log_dir().join("tracing.log"))?;
+        .open(&log_path)
+        .with_context(|| format!("cannot open {}", log_path.display()))?;
     tracing_subscriber::registry()
         .with(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(log_level)))
         .with(

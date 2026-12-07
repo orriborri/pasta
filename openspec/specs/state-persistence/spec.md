@@ -54,11 +54,11 @@ The system SHALL only mark a fetcher as completed if it returned non-empty data.
 - **THEN** all fetcher names are inserted into the completed set and dependent agents trigger normally
 
 ### Requirement: Log cleanup uses absolute path
-The system SHALL resolve the log directory path from the daemon's known location rather than using a relative `./logs` path.
+The system SHALL resolve the log directory path from the daemon's known location rather than using a relative `./logs` path: the `logs/` directory beside the config file (`~/.pasta/logs` by default, or beside `$PASTA_CONFIG`).
 
 #### Scenario: Daemon started from different working directory
-- **WHEN** `cleanup_old_logs` runs and the daemon's CWD is not the pasta project root
-- **THEN** it still correctly finds and cleans logs from the pasta project's `logs/` directory
+- **WHEN** `cleanup_old_logs` runs and the daemon's CWD is not the config directory
+- **THEN** it still correctly finds and cleans logs from the `logs/` directory beside the config file
 
 ### Requirement: Stale task flag is reversible
 The system SHALL remove the `stale: true` frontmatter field when a task is updated (status change, due date added, or manual edit detected via mtime).
