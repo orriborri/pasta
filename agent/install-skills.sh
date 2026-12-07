@@ -36,8 +36,11 @@ import pathlib, sys, tomllib
 cfg = pathlib.Path(sys.argv[1])
 if not cfg.exists():
     sys.exit(f"no config file {cfg}; pass --vault-path or set PASTA_VAULT_PATH")
-path = tomllib.loads(cfg.read_text()).get("general", {}).get("vault_path", "")
-if not path.strip():
+try:
+    path = tomllib.loads(cfg.read_text()).get("general", {}).get("vault_path", "")
+except (OSError, tomllib.TOMLDecodeError) as err:
+    sys.exit(f"cannot read {cfg}: {err}")
+if not isinstance(path, str) or not path.strip():
     sys.exit(f"[general].vault_path missing in {cfg}")
 print(pathlib.Path(path).expanduser())
 PY

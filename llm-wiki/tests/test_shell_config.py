@@ -91,6 +91,30 @@ class InstallSkillsConfigTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(str(config), result.stderr)
 
+    def test_error_names_the_pasta_config_file_that_is_not_valid_toml(self):
+        config = self.root / "bad.toml"
+        config.write_text("[general\nvault_path = ", encoding="utf-8")
+        result = self.run_install(str(config))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(str(config), result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_error_names_the_pasta_config_file_with_a_non_string_vault_path(self):
+        config = self.root / "int.toml"
+        config.write_text("[general]\nvault_path = 3\n", encoding="utf-8")
+        result = self.run_install(str(config))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(str(config), result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_installs_when_config_and_vault_paths_contain_spaces(self):
+        vault = self.root / "my vault"
+        vault.mkdir()
+        config = write_config(self.root / "my config" / "pasta.toml", vault)
+        result = self.run_install(str(config))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.installed_in(vault))
+
 
 class RunUpkeepConfigTests(unittest.TestCase):
     def setUp(self):
@@ -114,8 +138,10 @@ class RunUpkeepConfigTests(unittest.TestCase):
     def tearDown(self):
         self._td.cleanup()
 
-    def run_upkeep(self, pasta_config: str | None):
+    def run_upkeep(self, pasta_config: str | None, vault_path: str | None = None):
         env = base_env(self.home, pasta_config)
+        if vault_path is not None:
+            env["PASTA_VAULT_PATH"] = vault_path
         env["PATH"] = f"{self.fakebin}{os.pathsep}{env.get('PATH', '')}"
         env["FAKE_CLAUDE_OUT"] = str(self.ran_in)
         env["XDG_RUNTIME_DIR"] = str(self.root / "runtime")
@@ -157,6 +183,30 @@ class RunUpkeepConfigTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(str(config), result.stderr)
         self.assertFalse(self.ran_in.exists())
+
+    def test_error_names_the_pasta_config_file_that_is_not_valid_toml(self):
+        config = self.root / "bad.toml"
+        config.write_text("[general\nvault_path = ", encoding="utf-8")
+        result = self.run_upkeep(str(config))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(str(config), result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertFalse(self.ran_in.exists())
+
+    def test_runs_in_the_vault_when_config_and_vault_paths_contain_spaces(self):
+        vault = self.root / "my vault"
+        vault.mkdir()
+        config = write_config(self.root / "my config" / "pasta.toml", vault)
+        result = self.run_upkeep(str(config))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(Path(self.ran_in.read_text().strip()).resolve(), vault.resolve())
+
+    def test_pasta_vault_path_wins_over_pasta_config(self):
+        config = write_config(self.root / "elsewhere" / "pasta.toml", self.vault_a)
+        env_vault = self.vault_b
+        result = self.run_upkeep(str(config), vault_path=str(env_vault))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(Path(self.ran_in.read_text().strip()).resolve(), env_vault.resolve())
 
 
 if __name__ == "__main__":
