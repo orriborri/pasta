@@ -168,7 +168,7 @@ impl AssistantServer {
         Parameters(request): Parameters<LabelActionId>,
     ) -> Result<Json<Output>, ErrorData> {
         self.gmail_context()?;
-        let action = Store::open(&self.database)
+        let action = Store::open_read_only(&self.database)
             .map_err(err)?
             .gmail_label_action(&request.id)
             .map_err(err)?;
@@ -182,7 +182,7 @@ impl AssistantServer {
         &self,
         Parameters(p): Parameters<FolderRemote>,
     ) -> Result<Json<Output>, ErrorData> {
-        let folders = Store::open(&self.database)
+        let folders = Store::open_read_only(&self.database)
             .map_err(err)?
             .folder_tree(&p.remote)
             .map_err(err)?;
@@ -212,7 +212,7 @@ impl AssistantServer {
         &self,
         Parameters(p): Parameters<FolderList>,
     ) -> Result<Json<Output>, ErrorData> {
-        let mappings = Store::open(&self.database)
+        let mappings = Store::open_read_only(&self.database)
             .map_err(err)?
             .folder_mappings(p.limit.unwrap_or(20))
             .map_err(err)?;
@@ -223,7 +223,7 @@ impl AssistantServer {
         &self,
         Parameters(p): Parameters<FolderMappingId>,
     ) -> Result<Json<Output>, ErrorData> {
-        let mapping = Store::open(&self.database)
+        let mapping = Store::open_read_only(&self.database)
             .map_err(err)?
             .folder_mapping(&p.id)
             .map_err(err)?;
@@ -252,7 +252,7 @@ impl AssistantServer {
         &self,
         Parameters(p): Parameters<JdProposalId>,
     ) -> Result<Json<Output>, ErrorData> {
-        let proposal = Store::open(&self.database)
+        let proposal = Store::open_read_only(&self.database)
             .map_err(err)?
             .jd_proposal(&p.id)
             .map_err(err)?;
@@ -261,7 +261,7 @@ impl AssistantServer {
 
     #[tool(description = "Read current task state and revision before an owner-requested edit.")]
     fn get_task(&self, Parameters(p): Parameters<Done>) -> Result<Json<Output>, ErrorData> {
-        let task = Store::open(&self.database)
+        let task = Store::open_read_only(&self.database)
             .map_err(err)?
             .task(p.task_id)
             .map_err(err)?;
@@ -323,7 +323,7 @@ impl AssistantServer {
         description = "List open commitments: overdue first, then due within 24h, then priority and due date. Results include source evidence IDs. Not a complete calendar-aware plan."
     )]
     fn next_actions(&self, Parameters(p): Parameters<Next>) -> Result<Json<Output>, ErrorData> {
-        let result = Store::open(&self.database)
+        let result = Store::open_read_only(&self.database)
             .map_err(err)?
             .recommendations(Utc::now(), p.limit.unwrap_or(5))
             .map_err(err)?;
@@ -334,7 +334,7 @@ impl AssistantServer {
     )]
     fn evidence(&self, Parameters(p): Parameters<Evidence>) -> Result<Json<Output>, ErrorData> {
         Ok(output(
-            Store::open(&self.database)
+            Store::open_read_only(&self.database)
                 .map_err(err)?
                 .evidence(&p.evidence_id)
                 .map_err(err)?,
@@ -357,7 +357,7 @@ pub async fn run(
     gmail_label_actions: bool,
 ) -> Result<()> {
     // Validate configuration before announcing tools; stdout belongs to MCP.
-    Store::open(&database)?;
+    Store::open_read_only(&database)?;
     if let Some(path) = &registry {
         Registry::load(path)?;
     }
@@ -371,4 +371,35 @@ pub async fn run(
     .waiting()
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_tools_on_a_missing_database_create_no_file_or_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("not-yet");
+        let server = AssistantServer {
+            database: missing.join("assistant.sqlite"),
+            registry: None,
+            gmail_label_actions: false,
+        };
+        let next = server
+            .next_actions(Parameters(Next { limit: None }))
+            .unwrap();
+        assert_eq!(next.0.result["items"], json!([]));
+        let folders = server
+            .folder_list(Parameters(FolderList { limit: None }))
+            .unwrap();
+        assert_eq!(folders.0.result, json!([]));
+        assert!(server.get_task(Parameters(Done { task_id: 1 })).is_err());
+        assert!(server
+            .evidence(Parameters(Evidence {
+                evidence_id: "unknown".into()
+            }))
+            .is_err());
+        assert!(!missing.exists());
+    }
 }

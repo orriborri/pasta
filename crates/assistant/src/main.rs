@@ -8,7 +8,10 @@ use pasta_assistant::{
     jd_proposals::JdProposalRequest,
     Registry, Store, TaskEdit,
 };
-use std::{io::Read, path::PathBuf};
+use std::{
+    io::Read,
+    path::{Path, PathBuf},
+};
 
 #[derive(Parser)]
 #[command(about = "Durable capture and attention tools for an external assistant; JSON output")]
@@ -256,6 +259,49 @@ enum LabelCommand {
         limit: usize,
     },
 }
+/// Whether a command only reads the store. Every command and subcommand is listed, so a new
+/// one has to choose a side here. A read-only store refuses writes, so a wrong answer fails
+/// loudly instead of writing.
+const fn reads_only(command: &Command) -> bool {
+    match command {
+        Command::Mcp { .. }
+        | Command::RegistryCheck { .. }
+        | Command::Capture { .. }
+        | Command::Task { .. }
+        | Command::Edit
+        | Command::Done { .. } => false,
+        Command::Evidence { .. }
+        | Command::Next { .. }
+        | Command::Get { .. }
+        | Command::Backup { .. } => true,
+        Command::Labels { command } => matches!(
+            command,
+            LabelCommand::List { .. } | LabelCommand::Show { .. }
+        ),
+        Command::Folders { command } => matches!(
+            command,
+            FolderCommand::Tree { .. }
+                | FolderCommand::Show { .. }
+                | FolderCommand::List { .. }
+                | FolderCommand::Plan { .. }
+        ),
+        Command::Files { command } => {
+            matches!(command, FileCommand::Show { .. } | FileCommand::List { .. })
+        }
+        Command::Registry { command } => matches!(
+            command,
+            RegistryCommand::Show { .. } | RegistryCommand::List { .. }
+        ),
+    }
+}
+/// The store a command needs: read-only for commands that `reads_only` names.
+fn open_store(database: &Path, command: &Command) -> Result<Store> {
+    if reads_only(command) {
+        Store::open_read_only(database)
+    } else {
+        Store::open(database)
+    }
+}
 async fn folder_command(store: &mut Store, command: FolderCommand) -> Result<serde_json::Value> {
     Ok(match command {
         FolderCommand::Scan { remote } => {
@@ -473,14 +519,14 @@ async fn main() -> Result<()> {
         },
     } = &cli.command
     {
-        let store = Store::open(&cli.database)?;
+        let store = Store::open_read_only(&cli.database)?;
         print!(
             "{}",
             store.folder_migration_plan(nas_root, drive_remotes, &Rclone::default())?
         );
         return Ok(());
     }
-    let mut store = Store::open(&cli.database)?;
+    let mut store = open_store(&cli.database, &cli.command)?;
     let result = match cli.command {
         Command::Labels { command } => label_command(&mut store, command).await?,
         Command::Folders { command } => folder_command(&mut store, command).await?,

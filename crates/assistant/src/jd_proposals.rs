@@ -62,15 +62,6 @@ impl Store {
         Ok(())
     }
 
-    /// Read paths never create tables: a store without them has no proposals.
-    fn proposal_tables_exist(&self) -> Result<bool> {
-        Ok(self.0.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='jd_proposals')",
-            [],
-            |row| row.get(0),
-        )?)
-    }
-
     /// Propose a new `JD ID`. The ID must be exact, unused in the registry and not
     /// already proposed, and must sit in a category with an approved or management entry.
     /// Nothing is written to the registry file.
@@ -210,7 +201,7 @@ impl Store {
     /// # Errors
     /// Returns an error for unknown proposals or corrupt stored plans.
     pub fn jd_proposal(&self, id: &str) -> Result<JdProposal> {
-        if !self.proposal_tables_exist()? {
+        if !self.table_exists("jd_proposals")? {
             bail!("unknown JD ID proposal");
         }
         read_proposal(&self.0, id)
@@ -220,7 +211,7 @@ impl Store {
     /// # Errors
     /// Returns database or corrupt-plan errors.
     pub fn jd_proposals(&self, limit: usize) -> Result<Vec<JdProposal>> {
-        if !self.proposal_tables_exist()? {
+        if !self.table_exists("jd_proposals")? {
             return Ok(vec![]);
         }
         let mut query = self
@@ -236,7 +227,7 @@ impl Store {
     /// # Errors
     /// Returns an error when the proposal table cannot be read.
     pub fn has_pending_jd_proposal(&self, jd_id: &str) -> Result<bool> {
-        if !self.proposal_tables_exist()? {
+        if !self.table_exists("jd_proposals")? {
             return Ok(false);
         }
         Ok(self.0.query_row(

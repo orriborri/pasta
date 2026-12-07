@@ -2,7 +2,7 @@
 //! Evidence history and attention state are durable; neither is a disposable index.
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Utc};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, path::Path, time::Duration};
@@ -130,8 +130,27 @@ fn digest(parts: &[&str]) -> String {
     }
     format!("{:x}", hash.finalize())
 }
+/// Tables every store has. Feature tables (folders, JD proposals, Gmail labels) are created
+/// by the write paths that use them.
+const CORE_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS evidence (
+    id TEXT PRIMARY KEY, source TEXT NOT NULL, source_id TEXT NOT NULL,
+    content TEXT NOT NULL, captured_at TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS tasks (
+    id INTEGER PRIMARY KEY, request_key TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL, evidence_id TEXT NOT NULL REFERENCES evidence(id),
+    jd_id TEXT, due_at TEXT, priority INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','done')));
+  CREATE TABLE IF NOT EXISTS task_events (
+    id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id),
+    event TEXT NOT NULL, occurred_at TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS task_revisions (
+    task_id INTEGER NOT NULL REFERENCES tasks(id), revision INTEGER NOT NULL,
+    request_key TEXT NOT NULL UNIQUE, request TEXT NOT NULL, payload TEXT NOT NULL,
+    occurred_at TEXT NOT NULL, PRIMARY KEY(task_id,revision));";
+
 impl Store {
-    /// Open a local NAS bind-mounted database, not a database on SMB/NFS.
+    /// Open a local NAS bind-mounted database for writes, creating its directory, file and
+    /// core tables. Read-only commands use [`Store::open_read_only`] instead.
     /// # Errors
     /// Returns an error if directory creation, database opening, or schema setup fails.
     pub fn open(path: &Path) -> Result<Self> {
@@ -140,25 +159,40 @@ impl Store {
         }
         let db = Connection::open(path)?;
         db.busy_timeout(Duration::from_secs(10))?;
-        db.execute_batch(
-            "PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;
-          CREATE TABLE IF NOT EXISTS evidence (
-            id TEXT PRIMARY KEY, source TEXT NOT NULL, source_id TEXT NOT NULL,
-            content TEXT NOT NULL, captured_at TEXT NOT NULL);
-          CREATE TABLE IF NOT EXISTS tasks (
-            id INTEGER PRIMARY KEY, request_key TEXT NOT NULL UNIQUE,
-            title TEXT NOT NULL, evidence_id TEXT NOT NULL REFERENCES evidence(id),
-            jd_id TEXT, due_at TEXT, priority INTEGER NOT NULL,
-            status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','done')));
-          CREATE TABLE IF NOT EXISTS task_events (
-            id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id),
-            event TEXT NOT NULL, occurred_at TEXT NOT NULL);
-          CREATE TABLE IF NOT EXISTS task_revisions (
-            task_id INTEGER NOT NULL REFERENCES tasks(id), revision INTEGER NOT NULL,
-            request_key TEXT NOT NULL UNIQUE, request TEXT NOT NULL, payload TEXT NOT NULL,
-            occurred_at TEXT NOT NULL, PRIMARY KEY(task_id,revision));",
-        )?;
+        db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;")?;
+        db.execute_batch(CORE_SCHEMA)?;
         Ok(Self(db))
+    }
+
+    /// Open for reads. Never creates a file, directory or table. A missing database reads as
+    /// an empty store: an in-memory database with the core tables, set to query-only, so a
+    /// write through it fails rather than being silently dropped.
+    /// # Errors
+    /// Returns an error if an existing file cannot be opened read-only or is not a database.
+    pub fn open_read_only(path: &Path) -> Result<Self> {
+        let db = if path.try_exists()? {
+            Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?
+        } else {
+            let db = Connection::open_in_memory()?;
+            db.execute_batch(CORE_SCHEMA)?;
+            db.execute_batch("PRAGMA query_only=ON;")?;
+            db
+        };
+        db.busy_timeout(Duration::from_secs(10))?;
+        db.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))?;
+        Ok(Self(db))
+    }
+
+    /// Whether a table exists. Read paths check it before querying a feature's tables, so a
+    /// store that never wrote that feature answers empty.
+    /// # Errors
+    /// Returns a database error if the schema cannot be read.
+    pub(crate) fn table_exists(&self, table: &str) -> Result<bool> {
+        Ok(self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+            [table],
+            |row| row.get(0),
+        )?)
     }
     /// Retain every distinct content version. Replaying a source version is idempotent.
     /// # Errors
@@ -490,6 +524,49 @@ mod tests {
         drop(reader);
         drop(store);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn read_only_open_on_a_missing_database_reads_empty_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("not-yet");
+        let database = missing.join("assistant.sqlite");
+        let store = Store::open_read_only(&database).unwrap();
+        assert!(store.next(Utc::now(), 5).unwrap().is_empty());
+        assert!(store.evidence("unknown").is_err());
+        assert!(store.capture("memo", "1", "Call").is_err());
+        assert!(!missing.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_only_open_reads_a_database_in_a_read_only_directory_and_refuses_writes() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join("assistant.sqlite");
+        let evidence = Store::open(&database)
+            .unwrap()
+            .capture("memo", "1", "Call")
+            .unwrap();
+        let set_mode = |path: &Path, mode: u32| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        set_mode(dir.path(), 0o555);
+        set_mode(&database, 0o444);
+
+        let store = Store::open_read_only(&database).unwrap();
+        assert_eq!(store.evidence(&evidence).unwrap()["content"], "Call");
+        assert!(store.capture("memo", "2", "Later").is_err());
+
+        set_mode(&database, 0o644);
+        set_mode(dir.path(), 0o755);
+    }
+
+    #[test]
+    fn table_exists_reports_created_tables_only() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        assert!(store.table_exists("tasks").unwrap());
+        assert!(!store.table_exists("folder_mappings").unwrap());
     }
 }
 
