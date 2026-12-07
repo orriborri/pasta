@@ -5,7 +5,7 @@
 //! (<https://developer.atlassian.com/cloud/trello/rest/>). They never go in the
 //! URL: reqwest's error text includes the URL, and the sync logs that text.
 
-use reqwest::header::AUTHORIZATION;
+use reqwest::header::{HeaderValue, AUTHORIZATION};
 use serde::Deserialize;
 
 const API: &str = "https://api.trello.com/1";
@@ -33,8 +33,8 @@ pub struct Card {
 pub struct TrelloClient {
     http: reqwest::Client,
     base: String,
-    key: String,
-    token: String,
+    /// The `Authorization` header, marked sensitive so `Debug` hides it.
+    auth: HeaderValue,
     board: String,
 }
 
@@ -58,28 +58,27 @@ impl TrelloClient {
         let http = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(30))
             .build()?;
-        Ok(Self::new(API, key, token, board, http))
+        Self::new(API, &key, &token, board, http)
     }
 
     /// A client for the API at `base`. Tests point this at a local listener.
-    fn new(base: &str, key: String, token: String, board: String, http: reqwest::Client) -> Self {
-        Self {
+    ///
+    /// # Errors
+    /// Returns an error when the key or token holds a character that can't sit
+    /// inside the header's quoted values. The error never quotes the value.
+    fn new(
+        base: &str,
+        key: &str,
+        token: &str,
+        board: String,
+        http: reqwest::Client,
+    ) -> anyhow::Result<Self> {
+        Ok(Self {
             http,
             base: base.to_string(),
-            key,
-            token,
+            auth: auth_header(key, token)?,
             board,
-        }
-    }
-
-    /// Trello's OAuth-style header. It carries the key and token outside the
-    /// URL, so a transport error (which reqwest words with the full URL) can't
-    /// print them.
-    fn auth_header(&self) -> String {
-        format!(
-            "OAuth oauth_consumer_key=\"{}\", oauth_token=\"{}\"",
-            self.key, self.token
-        )
+        })
     }
 
     /// Lists on the configured board, in board order.
@@ -91,7 +90,7 @@ impl TrelloClient {
         let resp = self
             .http
             .get(url)
-            .header(AUTHORIZATION, self.auth_header())
+            .header(AUTHORIZATION, self.auth.clone())
             .query(&[("fields", "name"), ("filter", "open")])
             .send()
             .await?;
@@ -106,7 +105,7 @@ impl TrelloClient {
         let resp = self
             .http
             .post(format!("{}/lists", self.base))
-            .header(AUTHORIZATION, self.auth_header())
+            .header(AUTHORIZATION, self.auth.clone())
             .query(&[
                 ("idBoard", self.board.as_str()),
                 ("name", name),
@@ -126,7 +125,7 @@ impl TrelloClient {
         let resp = self
             .http
             .get(url)
-            .header(AUTHORIZATION, self.auth_header())
+            .header(AUTHORIZATION, self.auth.clone())
             .query(&[("filter", "all"), ("fields", "name,desc,idList,closed")])
             .send()
             .await?;
@@ -141,7 +140,7 @@ impl TrelloClient {
         let resp = self
             .http
             .post(format!("{}/cards", self.base))
-            .header(AUTHORIZATION, self.auth_header())
+            .header(AUTHORIZATION, self.auth.clone())
             .query(&[
                 ("idList", list_id),
                 ("name", name),
@@ -161,7 +160,7 @@ impl TrelloClient {
         let resp = self
             .http
             .put(format!("{}/cards/{card_id}", self.base))
-            .header(AUTHORIZATION, self.auth_header())
+            .header(AUTHORIZATION, self.auth.clone())
             .query(&[("idList", list_id)])
             .send()
             .await?;
@@ -176,12 +175,31 @@ impl TrelloClient {
         let resp = self
             .http
             .put(format!("{}/cards/{card_id}", self.base))
-            .header(AUTHORIZATION, self.auth_header())
+            .header(AUTHORIZATION, self.auth.clone())
             .query(&[("closed", "true")])
             .send()
             .await?;
         check(resp).await.map(|_| ())
     }
+}
+
+/// Trello's OAuth-style header. It carries the key and token outside the URL,
+/// so a transport error (which reqwest words with the full URL) can't print
+/// them.
+fn auth_header(key: &str, token: &str) -> anyhow::Result<HeaderValue> {
+    for (name, value) in [("api_key", key), ("token", token)] {
+        if !value
+            .chars()
+            .all(|c| c.is_ascii_graphic() && c != '"' && c != '\\')
+        {
+            anyhow::bail!("trello {name} contains a character that is not allowed");
+        }
+    }
+    let mut header = HeaderValue::from_str(&format!(
+        "OAuth oauth_consumer_key=\"{key}\", oauth_token=\"{token}\""
+    ))?;
+    header.set_sensitive(true);
+    Ok(header)
 }
 
 /// Config value if set, else the environment variable, else empty.
@@ -206,7 +224,7 @@ async fn check(resp: reqwest::Response) -> anyhow::Result<reqwest::Response> {
 
 #[cfg(test)]
 mod tests {
-    use super::TrelloClient;
+    use super::{auth_header, TrelloClient};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
     use tokio::task::JoinHandle;
@@ -222,13 +240,7 @@ mod tests {
             .no_proxy()
             .build()
             .expect("test client");
-        TrelloClient::new(
-            base,
-            KEY.to_string(),
-            TOKEN.to_string(),
-            BOARD.to_string(),
-            http,
-        )
+        TrelloClient::new(base, KEY, TOKEN, BOARD.to_string(), http).expect("client")
     }
 
     /// Read one request head (up to the blank line) from the socket.
@@ -321,5 +333,26 @@ mod tests {
             Some(format!("OAuth oauth_consumer_key=\"{KEY}\", oauth_token=\"{TOKEN}\"").as_str()),
             "request head: {head}"
         );
+    }
+
+    #[test]
+    fn auth_header_rejects_characters_that_break_it_without_quoting_them() {
+        for bad in ["a\"b", "a\\b", "a\r\nX-Evil: 1", "a b"] {
+            let err = auth_header(bad, TOKEN).expect_err(bad).to_string();
+            assert!(err.contains("api_key"), "{err}");
+            assert!(!err.contains(bad), "value in error: {err}");
+            assert!(auth_header(KEY, bad).is_err(), "token {bad:?} accepted");
+        }
+    }
+
+    #[test]
+    fn debug_output_hides_the_authorization_header() {
+        let header = auth_header(KEY, TOKEN).expect("header");
+        assert!(header.is_sensitive());
+        let request = reqwest::Client::new()
+            .get("http://127.0.0.1/1")
+            .header(reqwest::header::AUTHORIZATION, header);
+        let text = format!("{request:?}");
+        assert!(!text.contains(KEY) && !text.contains(TOKEN), "{text}");
     }
 }
