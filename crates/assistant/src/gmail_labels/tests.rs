@@ -400,8 +400,14 @@ fn reads_on_a_fresh_store_create_no_label_tables() {
     let store = fixture.store();
     let before = table_names(&store);
     assert!(store.gmail_label_actions(10).unwrap().is_empty());
-    assert!(store.gmail_label_action("missing").is_err());
-    assert!(store.gmail_label_batch("missing").is_err());
+    assert_eq!(
+        store.gmail_label_action("missing").unwrap_err().to_string(),
+        "unknown Gmail label action"
+    );
+    assert_eq!(
+        store.gmail_label_batch("missing").unwrap_err().to_string(),
+        "unknown Gmail label batch"
+    );
     assert_eq!(table_names(&store), before);
     assert!(!before.iter().any(|name| name.starts_with("gmail_")));
 }
@@ -422,7 +428,10 @@ async fn first_write_creates_the_label_tables_and_reads_then_see_them() {
     );
     // A store with action tables but no batch tables (written before backfill existed)
     // reads the batch as unknown and does not create the batch tables.
-    assert!(store.gmail_label_batch("missing").is_err());
+    assert_eq!(
+        store.gmail_label_batch("missing").unwrap_err().to_string(),
+        "unknown Gmail label batch"
+    );
     let names = table_names(&store);
     assert!(names.contains(&"gmail_label_actions".to_string()));
     assert!(!names.contains(&"gmail_label_batches".to_string()));
