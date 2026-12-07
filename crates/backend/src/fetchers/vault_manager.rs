@@ -20,6 +20,18 @@ fn tasks_dir_or_log(vault: &Vault, job: &str) -> Option<PathBuf> {
     }
 }
 
+/// Log a failed file operation on `path` and return its value when it worked.
+/// The jobs here run unattended, so one failed file is logged and the rest go on.
+fn logged<T>(what: &str, path: &std::path::Path, result: std::io::Result<T>) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(e) => {
+            crate::util::log("vault-manager", &format!("{what} {}: {e}", path.display()));
+            None
+        }
+    }
+}
+
 pub fn run(vault: &Vault) {
     deduplicate_tasks(vault);
     backfill_issue_tags(vault);
@@ -58,8 +70,9 @@ fn backfill_issue_tags(vault: &Vault) {
         };
 
         let updated = note::set(&content, "issue", &issue_id);
-        fs::write(&path, updated).ok();
-        tagged += 1;
+        if logged("cannot tag", &path, fs::write(&path, updated)).is_some() {
+            tagged += 1;
+        }
     }
 
     if tagged > 0 {
@@ -79,7 +92,11 @@ fn deduplicate_tasks(vault: &Vault) {
         return;
     };
     let archive_dir = vault.stale_archive();
-    fs::create_dir_all(&archive_dir).ok();
+    logged(
+        "cannot create",
+        &archive_dir,
+        fs::create_dir_all(&archive_dir),
+    );
 
     let files = vault.walk_md(&tasks_dir);
 
@@ -134,7 +151,7 @@ fn deduplicate_tasks(vault: &Vault) {
         // Archive all but the first (richest)
         for (path, _) in &entries[1..] {
             let dest = archive_dir.join(path.file_name().unwrap_or_default());
-            if !dest.exists() && fs::rename(path, &dest).is_ok() {
+            if !dest.exists() && logged("cannot archive", path, fs::rename(path, &dest)).is_some() {
                 deduped += 1;
             }
         }
@@ -239,7 +256,9 @@ fn close_merged_mr_tasks(vault: &Vault) {
             if note::value(&updated, "completed").is_none() {
                 updated = note::set(&updated, "completed", &today);
             }
-            fs::write(&path, updated).ok();
+            if logged("cannot close", &path, fs::write(&path, updated)).is_none() {
+                continue;
+            }
             let name = path
                 .file_name()
                 .unwrap_or_default()
@@ -275,7 +294,7 @@ fn flag_stale_tasks(vault: &Vault) {
                 let not_todo = !note::has_value(&content, "status", "todo");
                 if has_due || not_todo {
                     let updated = note::remove(&content, "stale");
-                    fs::write(&path, updated).ok();
+                    logged("cannot update", &path, fs::write(&path, updated));
                     continue;
                 }
             }
@@ -291,7 +310,7 @@ fn flag_stale_tasks(vault: &Vault) {
                 .is_some_and(|date| date < cutoff);
             if is_stale && !note::has_value(&content, "stale", "true") {
                 let updated = note::set(&content, "stale", "true");
-                fs::write(&path, updated).ok();
+                logged("cannot update", &path, fs::write(&path, updated));
             }
         }
     }
@@ -308,7 +327,7 @@ fn cleanup_old_logs() {
         if path.extension().is_some_and(|e| e == "log") {
             if let Ok(meta) = fs::metadata(&path) {
                 if meta.modified().ok().is_some_and(|m| m < cutoff) {
-                    fs::remove_file(&path).ok();
+                    logged("cannot remove old log", &path, fs::remove_file(&path));
                 }
             }
         }
@@ -519,8 +538,7 @@ fn route_new_tasks_sync(vault: &Vault) {
             let dest = tasks_dir
                 .join(initiative_name)
                 .join(path.file_name().unwrap());
-            if !dest.exists() {
-                fs::rename(&path, &dest).ok();
+            if !dest.exists() && logged("cannot move", &path, fs::rename(&path, &dest)).is_some() {
                 moved += 1;
             }
         }
@@ -611,8 +629,7 @@ pub async fn route_new_tasks_semantic(vault: &Vault, embedder: Arc<Embedder>) {
             let dest = tasks_dir
                 .join(initiative_name)
                 .join(path.file_name().unwrap());
-            if !dest.exists() {
-                fs::rename(&path, &dest).ok();
+            if !dest.exists() && logged("cannot move", &path, fs::rename(&path, &dest)).is_some() {
                 moved += 1;
             }
         }

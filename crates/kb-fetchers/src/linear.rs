@@ -57,7 +57,8 @@ impl LinearFetcher {
                 if let Some(comments) = &issue.comments {
                     for c in &comments.nodes {
                         let who = c.user.as_ref().map_or("?", |u| u.name.as_str());
-                        write!(content, "\n\n**{who}**: {}", c.body).ok();
+                        // Writing into a String cannot fail, so the result is dropped.
+                        let _ = write!(content, "\n\n**{who}**: {}", c.body);
                     }
                 }
 

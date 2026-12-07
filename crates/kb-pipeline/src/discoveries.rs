@@ -1,6 +1,9 @@
 use std::fs;
+use std::path::Path;
 
 /// Append low-confidence discoveries to today's daily note for user review.
+///
+/// A daily note that cannot be written is logged and left as it was.
 ///
 /// # Errors
 /// Returns the `journal` role's error when today's daily note has no folder.
@@ -30,14 +33,20 @@ pub fn surface_discoveries(
                 .nth(1)
                 .and_then(|s| s.find("\n## ").map(|pos| &s[pos..]))
                 .unwrap_or("");
-            fs::write(&path, format!("{before}{section}{after}")).ok();
+            write_or_warn(&path, &format!("{before}{section}{after}"));
         } else {
             // Append section
-            fs::write(&path, format!("{content}\n{section}")).ok();
+            write_or_warn(&path, &format!("{content}\n{section}"));
         }
     }
     // Don't create a daily note if it doesn't exist — that's the daily-writer's job
     Ok(())
+}
+
+fn write_or_warn(path: &Path, text: &str) {
+    if let Err(e) = fs::write(path, text) {
+        tracing::warn!(path = %path.display(), error = %e, "cannot write KB discoveries to the daily note");
+    }
 }
 
 fn format_discoveries(discoveries: &[Discovery]) -> String {
@@ -45,6 +54,7 @@ fn format_discoveries(discoveries: &[Discovery]) -> String {
     let mut out = String::from(
         "## KB Discoveries\n\nNew contacts/links found during sync — review and confirm:\n\n",
     );
+    // Writing into a String cannot fail, so the results are dropped.
     for d in discoveries {
         match d {
             Discovery::NewPerson {
@@ -52,14 +62,13 @@ fn format_discoveries(discoveries: &[Discovery]) -> String {
                 source,
                 identifier,
             } => {
-                writeln!(
+                let _ = writeln!(
                     out,
                     "- [ ] **New person**: {name} (via {source}, id: `{identifier}`)"
-                )
-                .ok();
+                );
             }
             Discovery::NewIdentifier { person, key, value } => {
-                writeln!(out, "- [ ] **New ID for {person}**: {key} = `{value}`").ok();
+                let _ = writeln!(out, "- [ ] **New ID for {person}**: {key} = `{value}`");
             }
         }
     }

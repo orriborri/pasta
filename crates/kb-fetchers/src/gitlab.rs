@@ -101,7 +101,8 @@ fn merge_request_records(
             .filter_map(|tag| tag.strip_prefix("category:"))
             .collect::<Vec<_>>()
             .join(", ");
-        write!(record.content, "\n\n**Categories**: {categories}").ok();
+        // Writing into a String cannot fail, so the result is dropped.
+        let _ = write!(record.content, "\n\n**Categories**: {categories}");
     }
     records.into_values().collect()
 }

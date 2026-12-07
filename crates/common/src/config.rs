@@ -19,34 +19,43 @@ pub fn get() -> &'static AppConfig {
     })
 }
 
-/// Call once at startup to initialize config. Returns error message if parse failed (uses defaults).
+/// Call once at startup to initialize config. Returns error message if the
+/// file could not be read, parsed or created (uses defaults).
 pub fn init() -> Option<String> {
     let path = config_path();
     if !path.exists() {
         let default = generate_default_toml();
-        fs::create_dir_all(path.parent().unwrap()).ok();
-        fs::write(&path, &default).ok();
-        CONFIG.set(AppConfig::default()).ok();
-        return None;
+        let written =
+            fs::create_dir_all(path.parent().unwrap()).and_then(|()| fs::write(&path, &default));
+        publish(AppConfig::default());
+        return written
+            .err()
+            .map(|e| format!("cannot write default config {}: {}", path.display(), e));
     }
     match fs::read_to_string(&path) {
         Ok(content) => match toml::from_str::<AppConfig>(&content) {
             Ok(cfg) => {
-                CONFIG.set(cfg).ok();
+                publish(cfg);
                 None
             }
             Err(e) => {
                 let msg = format!("config parse error: {}", e);
-                CONFIG.set(AppConfig::default()).ok();
+                publish(AppConfig::default());
                 Some(msg)
             }
         },
         Err(e) => {
             let msg = format!("config read error: {}", e);
-            CONFIG.set(AppConfig::default()).ok();
+            publish(AppConfig::default());
             Some(msg)
         }
     }
+}
+
+/// Store the loaded config. Only the first value stands: if `get` already ran,
+/// its value is kept and this one is dropped.
+fn publish(cfg: AppConfig) {
+    let _ = CONFIG.set(cfg);
 }
 
 /// The config file Pasta reads: `$PASTA_CONFIG` when set and non-empty,

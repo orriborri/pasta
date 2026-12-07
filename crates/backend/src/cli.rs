@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use anyhow::Context;
 use kb_storage::Embedder;
 use pasta_common::vault::Vault;
 
@@ -34,11 +35,13 @@ pub async fn route_tasks() -> anyhow::Result<()> {
                         "---\nroadmap: \"[[Roadmap/{}]]\"\n---\n\n# {}\n",
                         stem, stem
                     );
-                    std::fs::write(&tasks_initiative, content).ok();
+                    std::fs::write(&tasks_initiative, content)
+                        .with_context(|| format!("cannot create {}", tasks_initiative.display()))?;
                     eprintln!("  Created {}", tasks_initiative.display());
                 }
                 if !tasks_subfolder.exists() {
-                    std::fs::create_dir_all(&tasks_subfolder).ok();
+                    std::fs::create_dir_all(&tasks_subfolder)
+                        .with_context(|| format!("cannot create {}", tasks_subfolder.display()))?;
                     eprintln!("  Created {}/", tasks_subfolder.display());
                 }
             }

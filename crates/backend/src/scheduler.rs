@@ -64,12 +64,14 @@ fn run_fetch_cycle(state: AppState) -> Pin<Box<dyn Future<Output = ()> + Send>> 
 
 fn run_vault_maintenance(_state: AppState) -> Pin<Box<dyn Future<Output = ()> + Send>> {
     Box::pin(async move {
-        tokio::task::spawn_blocking(|| {
+        let joined = tokio::task::spawn_blocking(|| {
             crate::fetchers::vault_manager::run(&pasta_common::vault::Vault::from_config());
             log("vault-manager", "maintenance complete");
         })
-        .await
-        .ok();
+        .await;
+        if let Err(e) = joined {
+            log("vault-manager", &format!("maintenance task failed: {e}"));
+        }
     })
 }
 

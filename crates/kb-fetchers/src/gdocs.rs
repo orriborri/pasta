@@ -133,7 +133,8 @@ async fn export_doc(doc_id: &str) -> Result<String> {
     }
 
     let content = tokio::fs::read_to_string(&out_path).await?;
-    tokio::fs::remove_file(&out_path).await.ok();
+    // The export is already read; a temp file that could not be removed is harmless.
+    let _ = tokio::fs::remove_file(&out_path).await;
     Ok(content)
 }
 
