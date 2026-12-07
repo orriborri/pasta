@@ -79,34 +79,36 @@ pub enum Kind {
     Event,
 }
 
-/// The one string mapping for [`Kind`]: the tag used in Parquet, in query
-/// results and in the MCP output.
-const KIND_TAGS: [(Kind, &str); 6] = [
-    (Kind::Message, "message"),
-    (Kind::Thread, "thread"),
-    (Kind::Issue, "issue"),
-    (Kind::Commit, "commit"),
-    (Kind::Doc, "doc"),
-    (Kind::Event, "event"),
-];
-
 impl Kind {
-    /// The stable tag for this kind, such as `"commit"`.
+    /// Every kind. A new kind goes here as well as in `as_tag`; one missing
+    /// here is skipped, with a warning, when the store reads it back.
+    const ALL: [Self; 6] = [
+        Self::Message,
+        Self::Thread,
+        Self::Issue,
+        Self::Commit,
+        Self::Doc,
+        Self::Event,
+    ];
+
+    /// The stable tag for this kind, such as `"commit"`: the one string
+    /// mapping used in Parquet, in query results and in the MCP output.
     #[must_use]
-    pub fn as_tag(self) -> &'static str {
-        KIND_TAGS
-            .iter()
-            .find(|(kind, _)| *kind == self)
-            .map_or("message", |(_, tag)| tag)
+    pub const fn as_tag(self) -> &'static str {
+        match self {
+            Self::Message => "message",
+            Self::Thread => "thread",
+            Self::Issue => "issue",
+            Self::Commit => "commit",
+            Self::Doc => "doc",
+            Self::Event => "event",
+        }
     }
 
     /// The kind with this tag, or `None` when the tag is unknown.
     #[must_use]
     pub fn from_tag(tag: &str) -> Option<Self> {
-        KIND_TAGS
-            .iter()
-            .find(|(_, known)| *known == tag)
-            .map(|(kind, _)| *kind)
+        Self::ALL.into_iter().find(|kind| kind.as_tag() == tag)
     }
 }
 
@@ -122,14 +124,7 @@ mod kind_tests {
 
     #[test]
     fn kind_tags_round_trip_through_display_and_from_tag() {
-        for kind in [
-            Kind::Message,
-            Kind::Thread,
-            Kind::Issue,
-            Kind::Commit,
-            Kind::Doc,
-            Kind::Event,
-        ] {
+        for kind in Kind::ALL {
             assert_eq!(Kind::from_tag(&kind.to_string()), Some(kind));
         }
         assert_eq!(Kind::Commit.to_string(), "commit");
