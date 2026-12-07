@@ -190,9 +190,14 @@ fn request_error(endpoint: &str, timeout: Duration, err: &reqwest::Error) -> any
 }
 
 fn http_client(timeout: Duration) -> Result<reqwest::Client> {
-    reqwest::Client::builder()
+    let builder = reqwest::Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(timeout)
+        .timeout(timeout);
+    // Tests talk to a local listener; an `HTTP_PROXY` in the environment
+    // would otherwise route them through a real proxy.
+    #[cfg(test)]
+    let builder = builder.no_proxy();
+    builder
         .build()
         .context("cannot build the embedding HTTP client")
 }
