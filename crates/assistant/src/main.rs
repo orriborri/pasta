@@ -274,24 +274,39 @@ const fn reads_only(command: &Command) -> bool {
         | Command::Next { .. }
         | Command::Get { .. }
         | Command::Backup { .. } => true,
-        Command::Labels { command } => matches!(
-            command,
-            LabelCommand::List { .. } | LabelCommand::Show { .. }
-        ),
-        Command::Folders { command } => matches!(
-            command,
+        Command::Labels { command } => match command {
+            LabelCommand::List { .. } | LabelCommand::Show { .. } => true,
+            LabelCommand::Backfill { .. }
+            | LabelCommand::ApproveBatch { .. }
+            | LabelCommand::Preview { .. }
+            | LabelCommand::Approve { .. }
+            | LabelCommand::Apply { .. }
+            | LabelCommand::Reconcile { .. }
+            | LabelCommand::Reject { .. } => false,
+        },
+        Command::Folders { command } => match command {
             FolderCommand::Tree { .. }
-                | FolderCommand::Show { .. }
-                | FolderCommand::List { .. }
-                | FolderCommand::Plan { .. }
-        ),
-        Command::Files { command } => {
-            matches!(command, FileCommand::Show { .. } | FileCommand::List { .. })
-        }
-        Command::Registry { command } => matches!(
-            command,
-            RegistryCommand::Show { .. } | RegistryCommand::List { .. }
-        ),
+            | FolderCommand::Show { .. }
+            | FolderCommand::List { .. }
+            | FolderCommand::Plan { .. } => true,
+            FolderCommand::Scan { .. }
+            | FolderCommand::Preview { .. }
+            | FolderCommand::Approve { .. }
+            | FolderCommand::Reject { .. }
+            | FolderCommand::Verify { .. } => false,
+        },
+        Command::Files { command } => match command {
+            FileCommand::Show { .. } | FileCommand::List { .. } => true,
+            FileCommand::Preview { .. }
+            | FileCommand::Approve { .. }
+            | FileCommand::Reject { .. } => false,
+        },
+        Command::Registry { command } => match command {
+            RegistryCommand::Show { .. } | RegistryCommand::List { .. } => true,
+            RegistryCommand::Propose { .. }
+            | RegistryCommand::Approve { .. }
+            | RegistryCommand::Reject { .. } => false,
+        },
     }
 }
 /// The store a command needs: read-only for commands that `reads_only` names.

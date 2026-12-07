@@ -130,23 +130,33 @@ fn digest(parts: &[&str]) -> String {
     }
     format!("{:x}", hash.finalize())
 }
-/// Tables every store has. Feature tables (folders, JD proposals, Gmail labels) are created
-/// by the write paths that use them.
-const CORE_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS evidence (
-    id TEXT PRIMARY KEY, source TEXT NOT NULL, source_id TEXT NOT NULL,
-    content TEXT NOT NULL, captured_at TEXT NOT NULL);
-  CREATE TABLE IF NOT EXISTS tasks (
-    id INTEGER PRIMARY KEY, request_key TEXT NOT NULL UNIQUE,
-    title TEXT NOT NULL, evidence_id TEXT NOT NULL REFERENCES evidence(id),
-    jd_id TEXT, due_at TEXT, priority INTEGER NOT NULL,
-    status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','done')));
-  CREATE TABLE IF NOT EXISTS task_events (
-    id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id),
-    event TEXT NOT NULL, occurred_at TEXT NOT NULL);
-  CREATE TABLE IF NOT EXISTS task_revisions (
-    task_id INTEGER NOT NULL REFERENCES tasks(id), revision INTEGER NOT NULL,
-    request_key TEXT NOT NULL UNIQUE, request TEXT NOT NULL, payload TEXT NOT NULL,
-    occurred_at TEXT NOT NULL, PRIMARY KEY(task_id,revision));";
+/// Tables every store has, as (name, columns). Feature tables (folders, JD proposals, Gmail
+/// labels) are created by the write paths that use them.
+const CORE_TABLES: [(&str, &str); 4] = [
+    (
+        "evidence",
+        "id TEXT PRIMARY KEY, source TEXT NOT NULL, source_id TEXT NOT NULL,
+        content TEXT NOT NULL, captured_at TEXT NOT NULL",
+    ),
+    (
+        "tasks",
+        "id INTEGER PRIMARY KEY, request_key TEXT NOT NULL UNIQUE,
+        title TEXT NOT NULL, evidence_id TEXT NOT NULL REFERENCES evidence(id),
+        jd_id TEXT, due_at TEXT, priority INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','done'))",
+    ),
+    (
+        "task_events",
+        "id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id),
+        event TEXT NOT NULL, occurred_at TEXT NOT NULL",
+    ),
+    (
+        "task_revisions",
+        "task_id INTEGER NOT NULL REFERENCES tasks(id), revision INTEGER NOT NULL,
+        request_key TEXT NOT NULL UNIQUE, request TEXT NOT NULL, payload TEXT NOT NULL,
+        occurred_at TEXT NOT NULL, PRIMARY KEY(task_id,revision)",
+    ),
+];
 
 impl Store {
     /// Open a local NAS bind-mounted database for writes, creating its directory, file and
@@ -160,27 +170,38 @@ impl Store {
         let db = Connection::open(path)?;
         db.busy_timeout(Duration::from_secs(10))?;
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;")?;
-        db.execute_batch(CORE_SCHEMA)?;
+        for (name, columns) in CORE_TABLES {
+            db.execute_batch(&format!("CREATE TABLE IF NOT EXISTS {name} ({columns});"))?;
+        }
         Ok(Self(db))
     }
 
-    /// Open for reads. Never creates a file, directory or table. A missing database reads as
-    /// an empty store: an in-memory database with the core tables, set to query-only, so a
-    /// write through it fails rather than being silently dropped.
+    /// Open for reads. Never creates a file, directory or table in the database. A missing
+    /// database reads as an empty store (an in-memory database with the core tables). An
+    /// existing database that predates a core table reads that table as empty, through an
+    /// empty in-memory `TEMP` table of the same name. Either way the connection is set to
+    /// query-only, so a write through it fails rather than being silently dropped.
     /// # Errors
     /// Returns an error if an existing file cannot be opened read-only or is not a database.
     pub fn open_read_only(path: &Path) -> Result<Self> {
-        let db = if path.try_exists()? {
-            Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?
+        let (db, schema) = if path.try_exists()? {
+            let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            (db, "TEMP")
         } else {
-            let db = Connection::open_in_memory()?;
-            db.execute_batch(CORE_SCHEMA)?;
-            db.execute_batch("PRAGMA query_only=ON;")?;
-            db
+            (Connection::open_in_memory()?, "")
         };
         db.busy_timeout(Duration::from_secs(10))?;
-        db.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))?;
-        Ok(Self(db))
+        let store = Self(db);
+        store.0.execute_batch("PRAGMA temp_store=MEMORY;")?;
+        for (name, columns) in CORE_TABLES {
+            if !store.table_exists(name)? {
+                store
+                    .0
+                    .execute_batch(&format!("CREATE {schema} TABLE {name} ({columns});"))?;
+            }
+        }
+        store.0.execute_batch("PRAGMA query_only=ON;")?;
+        Ok(store)
     }
 
     /// Whether a table exists. Read paths check it before querying a feature's tables, so a
@@ -447,10 +468,20 @@ impl Store {
         if destination.exists() {
             bail!("backup destination already exists");
         }
-        self.0.execute(
-            "VACUUM INTO ?1",
-            [destination.to_str().context("invalid backup path")?],
-        )?;
+        let destination = destination.to_str().context("invalid backup path")?;
+        // `VACUUM INTO` writes only the destination, but a read-only store's `query_only`
+        // refuses it like any write, so lift that for this one statement.
+        let query_only: bool = self
+            .0
+            .query_row("PRAGMA query_only", [], |row| row.get(0))?;
+        if query_only {
+            self.0.execute_batch("PRAGMA query_only=OFF;")?;
+        }
+        let result = self.0.execute("VACUUM INTO ?1", [destination]);
+        if query_only {
+            self.0.execute_batch("PRAGMA query_only=ON;")?;
+        }
+        result?;
         Ok(())
     }
 
@@ -560,6 +591,52 @@ mod tests {
 
         set_mode(&database, 0o644);
         set_mode(dir.path(), 0o755);
+    }
+
+    #[test]
+    fn read_only_open_reads_missing_core_tables_of_an_older_database_as_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join("assistant.sqlite");
+        let old = Connection::open(&database).unwrap();
+        old.execute_batch(&format!(
+            "CREATE TABLE {} ({}); CREATE TABLE {} ({});
+             INSERT INTO evidence VALUES ('e1','memo','1','Call','2026-10-26T00:00:00Z');
+             INSERT INTO tasks(id,request_key,title,evidence_id,priority) VALUES (1,'k','Call','e1',1);",
+            CORE_TABLES[0].0, CORE_TABLES[0].1, CORE_TABLES[1].0, CORE_TABLES[1].1
+        ))
+        .unwrap();
+        drop(old);
+
+        let store = Store::open_read_only(&database).unwrap();
+        assert_eq!(store.next(Utc::now(), 5).unwrap().len(), 1);
+        assert_eq!(store.task(1).unwrap().title, "Call");
+        assert!(!store.table_exists("task_revisions").unwrap());
+        let backup = dir.path().join("backup.sqlite");
+        store.backup(&backup).unwrap();
+        drop(store);
+
+        let tables: i64 = Connection::open(&database)
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type='table'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tables, 2, "the read created no table in the database");
+        assert!(Store::open(&backup).unwrap().evidence("e1").is_ok());
+    }
+
+    #[test]
+    fn backup_of_a_missing_database_writes_an_empty_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_read_only(&dir.path().join("missing.sqlite")).unwrap();
+        let backup = dir.path().join("backup.sqlite");
+        store.backup(&backup).unwrap();
+        assert!(Store::open_read_only(&backup)
+            .unwrap()
+            .table_exists("tasks")
+            .unwrap());
     }
 
     #[test]
