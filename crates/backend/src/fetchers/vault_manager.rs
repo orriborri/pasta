@@ -497,7 +497,10 @@ fn route_new_tasks_sync(vault: &Vault) {
             continue;
         }
 
-        let content = fs::read_to_string(&path).unwrap_or_default();
+        // A task that cannot be read is left in place: moving it could move a pending task.
+        let Some(content) = logged("cannot read", &path, fs::read_to_string(&path)) else {
+            continue;
+        };
         // Pending tasks stay in the tasks folder root until approved so they remain in the queue.
         if note::has_value(&content, "status", pasta_common::vault::STATUS_PENDING) {
             continue;
@@ -602,7 +605,10 @@ pub async fn route_new_tasks_semantic(vault: &Vault, embedder: Arc<Embedder>) {
             continue;
         }
 
-        let content = fs::read_to_string(&path).unwrap_or_default();
+        // A task that cannot be read is left in place: moving it could move a pending task.
+        let Some(content) = logged("cannot read", &path, fs::read_to_string(&path)) else {
+            continue;
+        };
         if note::has_value(&content, "status", pasta_common::vault::STATUS_PENDING) {
             continue;
         }
