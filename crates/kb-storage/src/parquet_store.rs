@@ -479,13 +479,22 @@ fn batch_to_records(batch: &RecordBatch) -> Vec<Record> {
     let tags = get_str("tags");
 
     (0..batch.num_rows())
-        .map(|i| {
+        .filter_map(|i| {
             let s =
                 |arr: Option<&StringArray>| arr.map(|a| a.value(i).to_string()).unwrap_or_default();
             let url = s(urls);
-            Record {
+            let tag = sources.map_or("slack", |a| a.value(i));
+            let Some(source) = parse_source(tag, &url) else {
+                tracing::warn!(
+                    id = ids.value(i),
+                    tag,
+                    "skipping stored record with an unknown source tag; it is not read back"
+                );
+                return None;
+            };
+            Some(Record {
                 id: ids.value(i).to_string(),
-                source: parse_source(sources.map_or("slack", |a| a.value(i)), &url),
+                source,
                 kind: parse_kind(kinds.map_or("message", |a| a.value(i))),
                 title: s(titles),
                 content: s(contents),
@@ -497,7 +506,7 @@ fn batch_to_records(batch: &RecordBatch) -> Vec<Record> {
                 thread_id: s(thread_ids),
                 entities: parse_list(&s(entities)),
                 tags: parse_list(&s(tags)),
-            }
+            })
         })
         .collect()
 }
@@ -505,15 +514,15 @@ fn batch_to_records(batch: &RecordBatch) -> Vec<Record> {
 /// URL prefix of assistant captures, as stored before `Source::Assistant`.
 const LEGACY_ASSISTANT_URL_PREFIX: &str = "assistant:evidence:";
 
-/// The source of a stored record. Batches written before `Source::Assistant`
-/// tagged assistant captures `vault` with an `assistant:evidence:` URL; they
-/// read back as assistant captures, so they need no rewrite. An unknown tag
-/// reads back as `Vault`, so a new source must be listed in `SOURCE_TAGS`.
-fn parse_source(tag: &str, url: &str) -> Source {
-    match Source::from_tag(tag) {
-        Some(Source::Vault) if url.starts_with(LEGACY_ASSISTANT_URL_PREFIX) => Source::Assistant,
-        Some(source) => source,
-        None => Source::Vault,
+/// The source of a stored record, or `None` when the tag is unknown. Batches
+/// written before `Source::Assistant` tagged assistant captures `vault` with an
+/// `assistant:evidence:` URL; they read back as assistant captures, so they need
+/// no rewrite. An unknown tag, such as one from a newer build, is skipped by
+/// the caller rather than misfiled as a vault note.
+fn parse_source(tag: &str, url: &str) -> Option<Source> {
+    match Source::from_tag(tag)? {
+        Source::Vault if url.starts_with(LEGACY_ASSISTANT_URL_PREFIX) => Some(Source::Assistant),
+        source => Some(source),
     }
 }
 
@@ -600,14 +609,16 @@ mod tests {
         };
 
         assert_eq!(record.source.as_tag(), "gitlab");
-        assert_eq!(parse_source(record.source.as_tag(), ""), Source::GitLab);
+        assert_eq!(
+            parse_source(record.source.as_tag(), ""),
+            Some(Source::GitLab)
+        );
     }
 
-    /// An unknown source tag reads back as `Vault`, so a new source must be listed here.
     #[test]
     fn files_source_string_round_trips() {
         assert_eq!(Source::Files.to_string(), "files");
-        assert_eq!(parse_source("files", ""), Source::Files);
+        assert_eq!(parse_source("files", ""), Some(Source::Files));
     }
 
     /// Batch written by the release before `Source::Assistant`: one assistant
@@ -660,6 +671,68 @@ mod tests {
     #[test]
     fn assistant_source_string_round_trips() {
         assert_eq!(Source::Assistant.to_string(), "assistant");
-        assert_eq!(parse_source("assistant", ""), Source::Assistant);
+        assert_eq!(parse_source("assistant", ""), Some(Source::Assistant));
+    }
+
+    fn record_with_source(id: &str, source: Source) -> Record {
+        let now = Utc::now();
+        Record {
+            id: id.to_string(),
+            source,
+            kind: Kind::Message,
+            title: String::new(),
+            content: String::new(),
+            author: String::new(),
+            participants: vec![],
+            created_at: now,
+            updated_at: now,
+            url: String::new(),
+            thread_id: String::new(),
+            entities: vec![],
+            tags: vec![],
+        }
+    }
+
+    /// A batch holding `record` with its `source` column replaced by `tag`,
+    /// as a newer or misspelled source would have written it.
+    fn batch_with_source_tag(record: &Record, tag: &str) -> RecordBatch {
+        let schema = ParquetStore::schema();
+        let batch = ParquetStore::records_to_batch(&[record], &schema).unwrap();
+        let mut columns = batch.columns().to_vec();
+        let source_column = schema.index_of("source").unwrap();
+        columns[source_column] = Arc::new(StringArray::from(vec![tag; batch.num_rows()]));
+        RecordBatch::try_new(batch.schema(), columns).unwrap()
+    }
+
+    #[test]
+    fn unknown_source_tag_is_skipped_and_known_records_still_read() {
+        let dir = std::env::temp_dir().join(format!("unknown-source-tag-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let store = ParquetStore::new(&KbConfig {
+            data_dir: dir.clone(),
+        });
+        store
+            .write(&[record_with_source("git-1", Source::Git)])
+            .unwrap();
+
+        let future = batch_with_source_tag(&record_with_source("future-1", Source::Git), "nope");
+        let unknown_dir = dir.join("raw/nope/2026-03");
+        fs::create_dir_all(&unknown_dir).unwrap();
+        let file =
+            fs::File::create(unknown_dir.join("20260301120000000000000-future.parquet")).unwrap();
+        let mut writer = ArrowWriter::try_new(file, future.schema(), None).unwrap();
+        writer.write(&future).unwrap();
+        writer.close().unwrap();
+
+        let snapshot = store.snapshot().unwrap();
+        let current = snapshot.current(None, None);
+        let vault = snapshot.current(None, Some("vault"));
+        let _ = fs::remove_dir_all(&dir);
+
+        assert_eq!(
+            current.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            ["git-1"]
+        );
+        assert!(vault.is_empty());
     }
 }
