@@ -15,34 +15,60 @@ use sha2::{Digest, Sha256};
 use std::{collections::HashSet, path::PathBuf, time::Duration};
 use tracing::info;
 
+/// What a Gmail fetcher needs from `[gog]`. The caller builds it, so the fetcher
+/// never loads config itself. Empty strings count as unset.
+#[derive(Clone)]
+pub struct GmailSettings {
+    /// The gog executable to run.
+    pub executable: PathBuf,
+    /// Mailbox from `[gog] account`. `GOG_ACCOUNT` takes precedence over it.
+    pub account: String,
+    /// Durable evidence directory from `[gog] gmail_evidence_dir`.
+    /// `PASTA_GMAIL_EVIDENCE_DIR` takes precedence over it.
+    pub evidence_dir: String,
+    /// `[gog] home`, passed to gog as `GOG_HOME` when non-empty.
+    pub home: String,
+    /// `[gog] keyring_backend`, passed as `GOG_KEYRING_BACKEND` when non-empty.
+    pub keyring_backend: String,
+    /// `[gog] keyring_password`, passed as `GOG_KEYRING_PASSWORD` when non-empty.
+    pub keyring_password: String,
+}
+
+impl Default for GmailSettings {
+    fn default() -> Self {
+        Self {
+            executable: "gog".into(),
+            account: String::new(),
+            evidence_dir: String::new(),
+            home: String::new(),
+            keyring_backend: String::new(),
+            keyring_password: String::new(),
+        }
+    }
+}
+
 pub struct GmailFetcher {
     lookback_days: i64,
     account: Option<String>,
-    executable: PathBuf,
     evidence_dir: Option<PathBuf>,
-}
-
-impl Default for GmailFetcher {
-    fn default() -> Self {
-        Self::new()
-    }
+    settings: GmailSettings,
 }
 
 impl GmailFetcher {
     #[must_use]
-    pub fn new() -> Self {
+    pub const fn new(settings: GmailSettings) -> Self {
         Self {
             lookback_days: 30,
             account: None,
-            executable: "gog".into(),
             evidence_dir: None,
+            settings,
         }
     }
 
     /// Select a pinned/operator-installed gog executable without changing process PATH.
     #[must_use]
     pub fn with_gog_executable(mut self, path: impl Into<PathBuf>) -> Self {
-        self.executable = path.into();
+        self.settings.executable = path.into();
         self
     }
 
@@ -62,9 +88,7 @@ impl GmailFetcher {
 
     fn evidence_dir(&self) -> Option<PathBuf> {
         resolve_evidence_dir(self.evidence_dir.as_deref(), || {
-            Some(PathBuf::from(
-                &pasta_common::config::get().gog.gmail_evidence_dir,
-            ))
+            Some(PathBuf::from(&self.settings.evidence_dir))
         })
     }
 
@@ -79,12 +103,11 @@ impl GmailFetcher {
     }
 
     fn account(&self) -> Result<String> {
-        let configured = &pasta_common::config::get().gog.account;
         let account = self
             .account
             .clone()
             .or_else(|| std::env::var("GOG_ACCOUNT").ok().filter(|a| !a.is_empty()))
-            .unwrap_or_else(|| configured.clone())
+            .unwrap_or_else(|| self.settings.account.clone())
             .trim()
             .to_ascii_lowercase();
         if !account.contains('@')
@@ -255,7 +278,7 @@ impl GmailFetcher {
     }
 
     async fn request(&self, account: &str, args: &[String]) -> Result<Value> {
-        let mut command = tokio::process::Command::new(&self.executable);
+        let mut command = tokio::process::Command::new(&self.settings.executable);
         command
             .args([
                 format!("--account={account}"),
@@ -266,11 +289,11 @@ impl GmailFetcher {
             ])
             .args(args)
             .kill_on_drop(true);
-        let config = &pasta_common::config::get().gog;
+        let settings = &self.settings;
         for (key, value) in [
-            ("GOG_HOME", &config.home),
-            ("GOG_KEYRING_BACKEND", &config.keyring_backend),
-            ("GOG_KEYRING_PASSWORD", &config.keyring_password),
+            ("GOG_HOME", &settings.home),
+            ("GOG_KEYRING_BACKEND", &settings.keyring_backend),
+            ("GOG_KEYRING_PASSWORD", &settings.keyring_password),
         ] {
             if !value.is_empty() {
                 command.env(key, value);
@@ -474,11 +497,20 @@ impl Fetcher for GmailFetcher {
 }
 
 /// Replays the retained Gmail originals with no provider calls.
-pub struct GmailReplay;
+pub struct GmailReplay {
+    settings: GmailSettings,
+}
+
+impl GmailReplay {
+    #[must_use]
+    pub const fn new(settings: GmailSettings) -> Self {
+        Self { settings }
+    }
+}
 
 impl Fetcher for GmailReplay {
     fn fetch<'a>(&'a self, _state: &'a SyncState) -> FetchFuture<'a> {
-        ready_fetch(GmailFetcher::new().retained_records())
+        ready_fetch(GmailFetcher::new(self.settings.clone()).retained_records())
     }
 }
 

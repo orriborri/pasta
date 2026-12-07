@@ -4,7 +4,7 @@ How an agent implements one GitHub ticket in this repo.
 
 ## Before coding
 
-1. Read the ticket and its comments: `gh api repos/orriborri/pasta/issues/<n>` and `.../issues/<n>/comments`. The latest **Agent Brief** comment is the contract; the issue body is context.
+1. Read the ticket and its comments: `gh api repos/orriborri/pasta/issues/<n>` and `.../issues/<n>/comments`. The latest **Agent Brief** comment is the contract; the issue body is context. Follow-up tickets filed from a review are written to be briefs already: when a ticket has no Agent Brief comment, its body (What to build, Acceptance criteria) is the contract.
 2. Read `GLOSSARY.md` and every ADR in `docs/adr/`. Use glossary terms in names, tests and commit messages.
 
 ## Crate map
