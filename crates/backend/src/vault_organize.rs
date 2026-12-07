@@ -95,17 +95,22 @@ pub async fn generate_daily(vault: &Vault, embedder: Arc<Embedder>) -> Result<()
         return Ok(());
     }
 
-    write_daily_note(&daily_path, &today, &activity)?;
-    tracing::info!(items = activity.len(), "daily: generated activity feed");
+    if write_daily_note(&daily_path, &today, &activity)? {
+        tracing::info!(items = activity.len(), "daily: generated activity feed");
+    }
     Ok(())
 }
 
 /// Write `activity` into the daily note at `daily_path` as its activity feed
 /// section, replacing an earlier feed and keeping the sections after it.
 ///
+/// Returns `Ok(false)` and leaves the note alone when it exists but cannot be
+/// read: writing would replace its contents with only the feed. A missing note
+/// starts empty.
+///
 /// # Errors
 /// Returns an error when the note's folder or file cannot be written.
-fn write_daily_note(daily_path: &Path, today: &str, activity: &[ActivityItem]) -> Result<()> {
+fn write_daily_note(daily_path: &Path, today: &str, activity: &[ActivityItem]) -> Result<bool> {
     // Format activity section grouped by source.
     let mut section = String::from("\n## 🔗 Activity Feed\n\n");
     let mut by_source: HashMap<&str, Vec<&ActivityItem>> = HashMap::new();
@@ -136,7 +141,14 @@ fn write_daily_note(daily_path: &Path, today: &str, activity: &[ActivityItem]) -
     }
 
     // Write to daily note, preserving content after the activity feed section.
-    let existing = fs::read_to_string(daily_path).unwrap_or_default();
+    let existing = match fs::read_to_string(daily_path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => {
+            tracing::warn!(path = %daily_path.display(), error = %e, "cannot read the daily note; leaving it unchanged");
+            return Ok(false);
+        }
+    };
     let updated = if existing.contains("## 🔗 Activity Feed") {
         let before = existing
             .split("## 🔗 Activity Feed")
@@ -157,7 +169,7 @@ fn write_daily_note(daily_path: &Path, today: &str, activity: &[ActivityItem]) -
         fs::create_dir_all(dir)?;
     }
     fs::write(daily_path, updated)?;
-    Ok(())
+    Ok(true)
 }
 
 // generate_weekly retired (remove-embedded-agent-layer task 6): superseded by the KiroCrew weekly pipeline (vault -> status:ready -> Google Doc via gog).
@@ -239,6 +251,74 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
 
         assert!(err.to_string().contains("`journal` role"), "{err}");
+    }
+
+    #[test]
+    fn unreadable_daily_note_is_left_byte_for_byte_unchanged() {
+        let dir =
+            std::env::temp_dir().join(format!("pasta-daily-unreadable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let journal = dir.join("00-09 System/00 Management/00.03 Journal");
+        std::fs::create_dir_all(&journal).unwrap();
+        std::fs::write(
+            dir.join("jdex-registry.json"),
+            r#"{"entries":[{"jd_id":"00.03","label":"Journal","state":"management","role":"journal"}]}"#,
+        )
+        .unwrap();
+        let path = Vault::new(&dir).daily_note("2026-12-06").unwrap();
+        // Not UTF-8, so it cannot be read as text.
+        let bytes = b"# Today\n\xff\xfe my notes\n".to_vec();
+        std::fs::write(&path, &bytes).unwrap();
+        let activity = [("slack".to_string(), "new item".to_string(), vec![])];
+
+        let logs = CapturedLogs::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(logs.clone())
+            .with_ansi(false)
+            .finish();
+        let result = tracing::subscriber::with_default(subscriber, || {
+            write_daily_note(&path, "2026-12-06", &activity)
+        });
+        let after = std::fs::read(&path);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        result.unwrap();
+        assert_eq!(after.unwrap(), bytes);
+        let logged = logs.text();
+        assert!(logged.contains("WARN"), "{logged}");
+        assert!(
+            logged.contains(&path.display().to_string()),
+            "the warning must name the daily note's path: {logged}"
+        );
+    }
+
+    /// Collects tracing output so a test can assert on the warning.
+    #[derive(Clone, Default)]
+    struct CapturedLogs(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl CapturedLogs {
+        fn text(&self) -> String {
+            String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+        }
+    }
+
+    impl std::io::Write for CapturedLogs {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLogs {
+        type Writer = CapturedLogs;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
     }
 
     #[test]

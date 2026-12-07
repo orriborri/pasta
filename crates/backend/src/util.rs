@@ -4,6 +4,10 @@ use std::io::Write;
 use std::path::PathBuf;
 
 pub fn log_dir() -> PathBuf {
+    // Tests log under the temp directory, not into the crate they run from.
+    #[cfg(test)]
+    let dir = std::env::temp_dir().join(format!("pasta-test-logs-{}", std::process::id()));
+    #[cfg(not(test))]
     let dir = PathBuf::from("./logs");
     // Callers cannot take an error here, so report it on stderr.
     if let Err(e) = fs::create_dir_all(&dir) {
