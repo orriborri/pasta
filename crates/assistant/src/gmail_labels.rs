@@ -120,6 +120,15 @@ impl Store {
         Ok(())
     }
 
+    /// Read paths never create tables: a store without the named table has no rows in it.
+    fn label_table_exists(&self, table: &str) -> Result<bool> {
+        Ok(self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+            [table],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Preview a proposed primary `JDex` classification; makes no provider writes.
     /// # Errors
     /// Rejects unknown/disabled routes, missing source evidence/labels, mismatched
@@ -221,7 +230,9 @@ impl Store {
     /// # Errors
     /// Returns errors for missing actions or corrupt plans.
     pub fn gmail_label_action(&self, id: &str) -> Result<Action> {
-        self.label_schema()?;
+        if !self.label_table_exists("gmail_label_actions")? {
+            bail!("unknown Gmail label action");
+        }
         read_action(&self.0, id)
     }
 
@@ -229,7 +240,9 @@ impl Store {
     /// # Errors
     /// Returns database/corrupt-plan errors.
     pub fn gmail_label_actions(&self, limit: usize) -> Result<Vec<Action>> {
-        self.label_schema()?;
+        if !self.label_table_exists("gmail_label_actions")? {
+            return Ok(vec![]);
+        }
         let mut query = self
             .0
             .prepare("SELECT id FROM gmail_label_actions ORDER BY rowid DESC LIMIT ?1")?;

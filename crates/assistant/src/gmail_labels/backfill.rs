@@ -284,7 +284,9 @@ impl Store {
     /// # Errors
     /// Returns an error for unknown batches and corrupt stored candidates or actions.
     pub fn gmail_label_batch(&self, id: &str) -> Result<Batch> {
-        self.batch_schema()?;
+        if !self.label_table_exists("gmail_label_batches")? {
+            bail!("unknown Gmail label batch");
+        }
         let (window, candidates, skipped): (String, String, String) = self
             .0
             .query_row(
