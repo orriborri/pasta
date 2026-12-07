@@ -6,10 +6,11 @@ use kb_core::{KbConfig, Kind, Record, Source};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use parquet::arrow::ArrowWriter;
 use parquet::file::properties::WriterProperties;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 static BATCH_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -226,6 +227,7 @@ impl ParquetStore {
     /// Every stored version with its ingestion time, oldest first.
     fn read_versions(&self) -> Result<Vec<(Record, DateTime<Utc>)>> {
         let mut records = Vec::new();
+        let mut skipped = SkippedRecords::new();
         let mut files = walkdir(&self.raw_dir)?;
         files.sort_by(|a, b| observed_at(a).cmp(&observed_at(b)).then_with(|| a.cmp(b)));
         for path in files {
@@ -236,10 +238,15 @@ impl ParquetStore {
                 let reader = builder.build()?;
                 for batch in reader {
                     let batch = batch?;
-                    records.extend(batch_to_records(&batch).into_iter().map(|r| (r, ingested)));
+                    records.extend(
+                        batch_to_records(&batch, &mut skipped)
+                            .into_iter()
+                            .map(|r| (r, ingested)),
+                    );
                 }
             }
         }
+        warn_once_per_tag(&skipped);
         Ok(records)
     }
 
@@ -455,7 +462,36 @@ fn parse_list(value: &str) -> Vec<String> {
     })
 }
 
-fn batch_to_records(batch: &RecordBatch) -> Vec<Record> {
+/// Records a read skipped because their source tag is unknown, by tag: how
+/// many, and the ID of the first one.
+type SkippedRecords = BTreeMap<String, (usize, String)>;
+
+/// Unknown source tags already warned about by this process.
+static WARNED_SOURCE_TAGS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// Warn about each unknown source tag once per process, with the count from
+/// this read. The corpus is read on every query, so a warning per read would
+/// repeat on every search.
+fn warn_once_per_tag(skipped: &SkippedRecords) {
+    let mut warned = WARNED_SOURCE_TAGS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    for (tag, (count, first_id)) in skipped {
+        if warned.insert(tag.clone()) {
+            tracing::warn!(
+                tag,
+                count,
+                first_id,
+                "skipping stored records with an unknown source tag; they are not read back \
+                 (warned once per tag)"
+            );
+        }
+    }
+}
+
+/// The records in `batch`. A record with an unknown source tag is left out and
+/// counted in `skipped`.
+fn batch_to_records(batch: &RecordBatch, skipped: &mut SkippedRecords) -> Vec<Record> {
     let get_str = |name: &str| -> Option<&StringArray> {
         batch
             .column_by_name(name)
@@ -485,11 +521,10 @@ fn batch_to_records(batch: &RecordBatch) -> Vec<Record> {
             let url = s(urls);
             let tag = sources.map_or("slack", |a| a.value(i));
             let Some(source) = parse_source(tag, &url) else {
-                tracing::warn!(
-                    id = ids.value(i),
-                    tag,
-                    "skipping stored record with an unknown source tag; it is not read back"
-                );
+                skipped
+                    .entry(tag.to_string())
+                    .or_insert_with(|| (0, ids.value(i).to_string()))
+                    .0 += 1;
                 return None;
             };
             Some(Record {
@@ -734,5 +769,17 @@ mod tests {
             ["git-1"]
         );
         assert!(vault.is_empty());
+    }
+
+    #[test]
+    fn skipped_records_are_counted_by_tag_with_the_first_id() {
+        let batch = batch_with_source_tag(&record_with_source("future-1", Source::Git), "nope");
+        let second = batch_with_source_tag(&record_with_source("future-2", Source::Git), "nope");
+        let mut skipped = SkippedRecords::new();
+
+        assert!(batch_to_records(&batch, &mut skipped).is_empty());
+        assert!(batch_to_records(&second, &mut skipped).is_empty());
+
+        assert_eq!(skipped.get("nope"), Some(&(2, "future-1".to_string())));
     }
 }
