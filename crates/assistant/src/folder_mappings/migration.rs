@@ -228,7 +228,7 @@ impl Store {
 
     /// Approved mappings in a stable order: by remote, then by folder path.
     fn approved_mappings(&self) -> Result<Vec<FolderMapping>> {
-        if !self.folder_tables_exist()? {
+        if !self.table_exists("folder_mappings")? {
             return Ok(vec![]);
         }
         let mut query = self.0.prepare(

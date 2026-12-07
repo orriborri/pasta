@@ -319,7 +319,7 @@ fn read_paths_on_a_fresh_store_create_no_folder_tables() {
     assert!(store.folder_mapping("missing").is_err());
     assert!(store.folder_mapping_for("nas", "Photos").unwrap().is_none());
     assert!(store.folder_events().unwrap().is_empty());
-    assert!(!store.folder_tables_exist().unwrap());
+    assert!(!store.table_exists("folder_mappings").unwrap());
 }
 
 #[test]
@@ -1394,5 +1394,5 @@ fn file_read_paths_on_a_fresh_store_create_no_tables() {
     assert!(store.file_events().unwrap().is_empty());
     assert!(store.scanned_files("nas").unwrap().is_empty());
     assert!(store.file_proposal("missing").is_err());
-    assert!(!store.file_tables_exist().unwrap());
+    assert!(!store.table_exists("file_proposals").unwrap());
 }

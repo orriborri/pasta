@@ -144,15 +144,6 @@ impl Store {
         Ok(())
     }
 
-    /// Read paths never create tables: a store without folder tables is simply empty.
-    fn folder_tables_exist(&self) -> Result<bool> {
-        Ok(self.0.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='folder_mappings')",
-            [],
-            |row| row.get(0),
-        )?)
-    }
-
     /// List one remote with `rclone lsjson -R`, recording an immutable snapshot of its
     /// folders and files. Every file is recorded, even under an approved whole-folder
     /// mapping, because a file proposal takes precedence over its folder's mapping and
@@ -214,7 +205,7 @@ impl Store {
     /// # Errors
     /// Returns database errors.
     pub fn folder_tree(&self, remote: &str) -> Result<Vec<String>> {
-        if !self.folder_tables_exist()? {
+        if !self.table_exists("folder_mappings")? {
             return Ok(vec![]);
         }
         let Some(scan_id) = self.latest_scan_id(remote)? else {
@@ -233,7 +224,7 @@ impl Store {
     /// # Errors
     /// Returns database errors.
     pub fn scanned_files(&self, remote: &str) -> Result<Vec<ScannedFile>> {
-        if !self.folder_tables_exist()? {
+        if !self.table_exists("folder_mappings")? {
             return Ok(vec![]);
         }
         let Some(scan_id) = self.latest_scan_id(remote)? else {
@@ -392,7 +383,7 @@ impl Store {
     /// # Errors
     /// Returns an error for unknown mappings or corrupt plans.
     pub fn folder_mapping(&self, id: &str) -> Result<FolderMapping> {
-        if !self.folder_tables_exist()? {
+        if !self.table_exists("folder_mappings")? {
             bail!("unknown folder mapping");
         }
         read_mapping(&self.0, id)
@@ -402,7 +393,7 @@ impl Store {
     /// # Errors
     /// Returns database or corrupt-plan errors.
     pub fn folder_mappings(&self, limit: usize) -> Result<Vec<FolderMapping>> {
-        if !self.folder_tables_exist()? {
+        if !self.table_exists("folder_mappings")? {
             return Ok(vec![]);
         }
         let mut query = self
@@ -418,7 +409,7 @@ impl Store {
     /// # Errors
     /// Returns an error for an invalid path or database failures.
     pub fn folder_mapping_for(&self, remote: &str, path: &str) -> Result<Option<FolderMapping>> {
-        if !self.folder_tables_exist()? {
+        if !self.table_exists("folder_mappings")? {
             return Ok(None);
         }
         let path = normalize_path(path)?;
@@ -444,7 +435,7 @@ impl Store {
     /// # Errors
     /// Returns database errors.
     pub fn folder_events(&self) -> Result<Vec<FolderEvent>> {
-        if !self.folder_tables_exist()? {
+        if !self.table_exists("folder_mappings")? {
             return Ok(vec![]);
         }
         let mut query = self.0.prepare(

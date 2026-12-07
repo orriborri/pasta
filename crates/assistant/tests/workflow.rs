@@ -760,3 +760,48 @@ fn cli_task_on_a_proposed_jd_id_works_once_the_owner_approves_it() {
     assert_eq!(first["jd_id"], "41.14");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn cli_reads_on_a_missing_database_create_no_file_or_directory() {
+    let dir = std::env::temp_dir().join(format!("pasta-read-cli-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let database = dir.join("not-yet").join("assistant.sqlite");
+    for args in [&["next"][..], &["folders", "list"], &["labels", "list"]] {
+        let output = assistant(&database, args);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(
+            value == serde_json::json!([]) || value["items"] == serde_json::json!([]),
+            "{args:?}: {value}"
+        );
+    }
+    assert!(!assistant(&database, &["evidence", "unknown"])
+        .status
+        .success());
+    assert!(!dir.join("not-yet").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn cli_write_on_a_missing_database_still_creates_it() {
+    let dir = std::env::temp_dir().join(format!("pasta-write-cli-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let database = dir.join("new").join("assistant.sqlite");
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_pasta-assistant"))
+        .arg("--database")
+        .arg(&database)
+        .args(["capture", "--source", "memo", "--source-id", "1"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .and_then(|mut child| {
+            use std::io::Write;
+            child.stdin.take().unwrap().write_all(b"Call")?;
+            child.wait_with_output()
+        })
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(database.exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}

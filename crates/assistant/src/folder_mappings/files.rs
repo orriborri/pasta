@@ -65,15 +65,6 @@ impl Store {
         Ok(())
     }
 
-    /// Read paths never create tables: a store without them has no file proposals.
-    pub(super) fn file_tables_exist(&self) -> Result<bool> {
-        Ok(self.0.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='file_proposals')",
-            [],
-            |row| row.get(0),
-        )?)
-    }
-
     /// Propose filing one file under an approved or management `JD ID`, or the intake.
     /// Nothing is copied, and the file need not be in a scan yet: `folders plan` checks that.
     /// # Errors
@@ -205,7 +196,7 @@ impl Store {
     /// # Errors
     /// Returns an error for unknown proposals or corrupt plans.
     pub fn file_proposal(&self, id: &str) -> Result<FileProposal> {
-        if !self.file_tables_exist()? {
+        if !self.table_exists("file_proposals")? {
             bail!("unknown file proposal");
         }
         read_file_proposal(&self.0, id)
@@ -215,7 +206,7 @@ impl Store {
     /// # Errors
     /// Returns database or corrupt-plan errors.
     pub fn file_proposals(&self, limit: usize) -> Result<Vec<FileProposal>> {
-        if !self.file_tables_exist()? {
+        if !self.table_exists("file_proposals")? {
             return Ok(vec![]);
         }
         let mut query = self
@@ -233,7 +224,7 @@ impl Store {
     /// # Errors
     /// Returns database errors.
     pub fn file_events(&self) -> Result<Vec<FileEvent>> {
-        if !self.file_tables_exist()? {
+        if !self.table_exists("file_proposals")? {
             return Ok(vec![]);
         }
         let mut query = self
@@ -254,7 +245,7 @@ impl Store {
 
     /// Approved file proposals in a stable order: by remote, then by path.
     pub(super) fn approved_file_proposals(&self) -> Result<Vec<FileProposal>> {
-        if !self.file_tables_exist()? {
+        if !self.table_exists("file_proposals")? {
             return Ok(vec![]);
         }
         let mut query = self.0.prepare(
