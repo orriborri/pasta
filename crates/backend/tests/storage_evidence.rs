@@ -1,7 +1,7 @@
 //! Tests for the storage evidence record (Requirement 7 / tasks.md 6.1-6.4).
 //!
 //! This change deliberately does not consolidate the four storage engines
-//! (Tantivy, `LanceDB`, Parquet, SQLite). Instead it produces the evidence
+//! (Tantivy, `LanceDB`, Parquet, `SQLite`). Instead it produces the evidence
 //! needed to decide that separately: which code paths query which store,
 //! whether the `vault` source is actually indexed, and what retrieval
 //! quality/latency and full-corpus-read cost look like today.

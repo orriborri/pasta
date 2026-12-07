@@ -135,6 +135,7 @@ pub struct AppConfig {
     pub binaries: BinaryConfig,
     pub gog: GogConfig,
     pub kb: KbSection,
+    pub embedding: kb_core::EmbeddingConfig,
     pub trello: TrelloConfig,
     pub files: FilesConfig,
 }
@@ -319,6 +320,7 @@ impl Default for AppConfig {
             binaries: BinaryConfig::default(),
             gog: GogConfig::default(),
             kb: KbSection::default(),
+            embedding: kb_core::EmbeddingConfig::default(),
             trello: TrelloConfig::default(),
             files: FilesConfig::default(),
         }
@@ -441,6 +443,17 @@ include = ["**/*.ts", "README.md", "config/*.toml"]
 path = "/home/orre/ReadPeak/mononode"
 include = ["README.md", "docs/**", "apps/platform/graphql/src/**/*.ts"]
 
+# Embedding model for search. The OpenAI key comes from OPENAI_API_KEY or
+# ~/.config/openai/api_key; when it is absent or the probe fails, Ollama is used.
+# Changing ollama_model after an index exists is refused until `kb reindex`.
+# Only 768-dimension Ollama models (such as nomic-embed-text) are supported.
+[embedding]
+ollama_url = "http://localhost:11434/api/embed"
+ollama_model = "nomic-embed-text"
+connect_timeout_secs = 5
+openai_request_timeout_secs = 30
+ollama_request_timeout_secs = 60
+
 # Binary paths. Empty = auto-detect from PATH.
 [binaries]
 glab = ""
@@ -513,5 +526,30 @@ mod secret_redaction_tests {
         ] {
             assert!(!shown.contains(secret), "{shown}");
         }
+    }
+}
+
+#[cfg(test)]
+mod embedding_section_tests {
+    use super::{generate_default_toml, AppConfig};
+
+    #[test]
+    fn default_toml_embedding_section_matches_the_built_in_defaults() {
+        let cfg: AppConfig = toml::from_str(&generate_default_toml()).unwrap();
+        let built_in = kb_core::EmbeddingConfig::default();
+        assert_eq!(cfg.embedding.ollama_url, built_in.ollama_url);
+        assert_eq!(cfg.embedding.ollama_model, built_in.ollama_model);
+        assert_eq!(
+            cfg.embedding.connect_timeout_secs,
+            built_in.connect_timeout_secs
+        );
+        assert_eq!(
+            cfg.embedding.openai_request_timeout_secs,
+            built_in.openai_request_timeout_secs
+        );
+        assert_eq!(
+            cfg.embedding.ollama_request_timeout_secs,
+            built_in.ollama_request_timeout_secs
+        );
     }
 }

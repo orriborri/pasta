@@ -41,7 +41,7 @@ async fn main() -> anyhow::Result<()> {
     );
     println!("kb data_dir: {}", config.data_dir.display());
 
-    let embedder = Arc::new(Embedder::init().await?);
+    let embedder = Arc::new(Embedder::init(&pasta_common::config::get().embedding).await?);
 
     // The same five terms §6.3 used: all appear in indexed content except
     // `standup`, which is the zero-lexical-match case the hybrid leg rescues.

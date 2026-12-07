@@ -1,7 +1,7 @@
 //! Tests for the storage consolidation follow-up change (tasks.md 6.5).
 //!
 //! `remove-accreted-architecture` deliberately does not consolidate the four
-//! storage engines (Tantivy, `LanceDB`, Parquet, SQLite) — `STORAGE_EVIDENCE.md`
+//! storage engines (Tantivy, `LanceDB`, Parquet, `SQLite`) — `STORAGE_EVIDENCE.md`
 //! (tasks 6.1-6.4) records the evidence that decision needs, but stops short
 //! of deciding it. Task 6.5 is to open a new openspec change proposal that
 //! carries that evidence forward into a recommendation, so the storage

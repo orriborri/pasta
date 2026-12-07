@@ -85,7 +85,8 @@ async fn main() -> anyhow::Result<()> {
         return cli::daily().await;
     }
     if has("--fetch") {
-        fetch_cycle::run(None, Arc::new(Embedder::init().await?)).await;
+        let embedder = Embedder::init(&pasta_common::config::get().embedding).await?;
+        fetch_cycle::run(None, Arc::new(embedder)).await;
         eprintln!("  ✓ Fetch cycle complete");
         return Ok(());
     }
@@ -119,7 +120,8 @@ async fn main() -> anyhow::Result<()> {
     let listener = UnixListener::bind(&sock_path)?;
     log("backend", &format!("listening on {}", sock_path.display()));
 
-    let state = AppState::new(Arc::new(Embedder::init().await?));
+    let embedder = Embedder::init(&pasta_common::config::get().embedding).await?;
+    let state = AppState::new(Arc::new(embedder));
     scheduler::spawn(state.clone());
 
     tokio::spawn(async move {

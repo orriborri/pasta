@@ -13,7 +13,7 @@ pub async fn run(event_tx: Option<EventTx>, embedder: Arc<Embedder>) {
 
     // Fetch records using kb-fetchers (single pass) with timeout
     let outcome = match tokio::time::timeout(
-        tokio::time::Duration::from_secs(300),
+        tokio::time::Duration::from_mins(5),
         kb_sync::fetch_outcome(&sources),
     )
     .await
