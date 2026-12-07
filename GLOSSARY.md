@@ -13,7 +13,7 @@ A permanent Johnny.Decimal address of the form `NN.NN` that says where a piece o
 _Avoid_: folder, category number, PARA category
 
 **JDex registry**:
-The list of **JD IDs** with their labels and approval states. Pasta may add a **Proposed JD ID**, but only a human approves an entry.
+The list of **JD IDs** with their labels and approval states. Pasta may add a **Proposed JD ID**, but only a human approves an entry. An entry with no state is not approved.
 _Avoid_: index (alone), taxonomy
 
 **Management area**:
