@@ -47,7 +47,9 @@ def resolve_vault(explicit: Path | None) -> Path:
     if env:
         return Path(env).expanduser().resolve()
 
-    config = Path("~/.pasta/config.toml").expanduser()
+    # Same rule as pasta_common::config_path: a non-empty PASTA_CONFIG names the file.
+    config_env = os.environ.get("PASTA_CONFIG")
+    config = Path(config_env) if config_env else Path("~/.pasta/config.toml").expanduser()
     if config.exists():
         with config.open("rb") as fh:
             data = tomllib.load(fh)
@@ -57,7 +59,7 @@ def resolve_vault(explicit: Path | None) -> Path:
 
     raise CaptureError(
         "Pasta vault not configured; pass --vault, set PASTA_VAULT_PATH, "
-        "or configure [general].vault_path in ~/.pasta/config.toml"
+        f"or configure [general].vault_path in {config}"
     )
 
 

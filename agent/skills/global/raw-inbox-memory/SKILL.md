@@ -62,7 +62,7 @@ python3 <skill-dir>/scripts/capture.py \
 The script resolves the Pasta vault from:
 1. `--vault`;
 2. `PASTA_VAULT_PATH`;
-3. `~/.pasta/config.toml` → `[general].vault_path`.
+3. `[general].vault_path` in the Pasta config: the file named by `PASTA_CONFIG` when it is set, else `~/.pasta/config.toml`.
 
 Use `--context` only for neutral provenance such as the current project or task. Do not put inferred personal conclusions in context.
 
