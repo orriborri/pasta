@@ -11,7 +11,7 @@ Useful in any session that can reach Pasta.
 
 ## Vault (`vault/` → `<vault>/.claude/skills`, linked from `<vault>/.agents/skills`)
 
-Only meaningful inside the Readpeak vault. The vault path comes from `~/.pasta/config.toml` → `[general].vault_path`.
+Only meaningful inside the Readpeak vault. The vault path comes from `[general].vault_path` in the config file that `PASTA_CONFIG` names, else `~/.pasta/config.toml`.
 
 - `daily-plan` — today's top three priorities from the daily note, task board, projects, and Pasta.
 - `weekly-review` — weekly retro from git history and daily notes.
