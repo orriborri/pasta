@@ -118,8 +118,6 @@ mod command_contract {
     }
     impl Harness {
         fn new(mode: &str) -> Self {
-            // The fetcher reads [gog] config, so keep it off the real config file.
-            pasta_common::test_util::use_temp_config();
             let directory = std::env::temp_dir().join(format!(
                 "pasta-gmail-{}-{}",
                 std::process::id(),
@@ -188,11 +186,12 @@ else:
             Self { directory, state }
         }
         fn fetcher(&self) -> GmailFetcher {
-            let mut fetcher = GmailFetcher::new()
-                .with_account("OWNER@example.com")
-                .with_evidence_dir(self.directory.join("originals"));
-            fetcher.executable = self.directory.join("gog");
-            fetcher
+            GmailFetcher::new(GmailSettings {
+                executable: self.directory.join("gog"),
+                ..GmailSettings::default()
+            })
+            .with_account("OWNER@example.com")
+            .with_evidence_dir(self.directory.join("originals"))
         }
         fn calls(&self) -> Vec<Value> {
             std::fs::read_to_string(self.directory.join("calls"))

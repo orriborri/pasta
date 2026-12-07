@@ -345,10 +345,11 @@ else:
           {'partId':'1','filename':'../notes.txt','mimeType':'text/plain','body':{'size':len(data),'data':base64.urlsafe_b64encode(data).decode()}}]}}}))
 ").unwrap();
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let fetcher = kb_fetchers::gmail::GmailFetcher::new()
-        .with_account("owner@example.com")
-        .with_gog_executable(&executable)
-        .with_evidence_dir(temp.dir.join("originals"));
+    let fetcher =
+        kb_fetchers::gmail::GmailFetcher::new(kb_fetchers::gmail::GmailSettings::default())
+            .with_account("owner@example.com")
+            .with_gog_executable(&executable)
+            .with_evidence_dir(temp.dir.join("originals"));
     let config = KbConfig {
         data_dir: temp.dir.join("indexes"),
     };

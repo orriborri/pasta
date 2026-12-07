@@ -12,11 +12,11 @@ use kb_fetchers::files::{FilesFetcher, MarkItDown};
 use kb_fetchers::gdocs::GdocsFetcher;
 use kb_fetchers::git::GitFetcher;
 use kb_fetchers::gitlab::GitLabFetcher;
-use kb_fetchers::gmail::{GmailFetcher, GmailReplay};
+use kb_fetchers::gmail::{GmailFetcher, GmailReplay, GmailSettings};
 use kb_fetchers::linear::LinearFetcher;
 use kb_fetchers::slack::SlackFetcher;
 use kb_fetchers::vault::VaultFetcher;
-use pasta_common::config::AppConfig;
+use pasta_common::config::{AppConfig, GogConfig};
 use pasta_common::vault::Vault;
 use std::path::PathBuf;
 
@@ -92,6 +92,10 @@ impl SourceRegistry {
     /// window for sources that have no cursor yet.
     #[must_use]
     pub fn from_config(config: &AppConfig, vault: Vault, lookback_days: i64) -> Self {
+        Self::build(config, vault, lookback_days, gmail_settings(&config.gog))
+    }
+
+    fn build(config: &AppConfig, vault: Vault, lookback_days: i64, gmail: GmailSettings) -> Self {
         let repos = config.repos.iter().map(|r| r.path.clone()).collect();
         let assistant_store = std::env::var_os("PASTA_ASSISTANT_DATABASE").map(PathBuf::from);
         Self::new(vec![
@@ -102,7 +106,7 @@ impl SourceRegistry {
             .with_feed(crate::format_slack_feed)
             .default_sync()
             .scheduled(),
-            SourceEntry::new("gmail", GmailFetcher::new())
+            SourceEntry::new("gmail", GmailFetcher::new(gmail.clone()))
                 .with_feed(crate::format_gmail_feed)
                 .default_sync()
                 .scheduled(),
@@ -129,7 +133,7 @@ impl SourceRegistry {
             SourceEntry::new("assistant", AssistantFetcher::new(assistant_store))
                 .default_sync()
                 .replay(),
-            SourceEntry::new("gmail-evidence", GmailReplay).replay(),
+            SourceEntry::new("gmail-evidence", GmailReplay::new(gmail)).replay(),
             SourceEntry::new("files", files_fetcher(&config.files)),
         ])
     }
@@ -153,6 +157,18 @@ impl SourceRegistry {
     /// The entries that have a feed formatter, in registry order.
     pub fn feeds(&self) -> impl Iterator<Item = &SourceEntry> {
         self.entries.iter().filter(|entry| entry.feed.is_some())
+    }
+}
+
+/// The Gmail settings from `[gog]`. The executable is the PATH command `gog`.
+fn gmail_settings(gog: &GogConfig) -> GmailSettings {
+    GmailSettings {
+        account: gog.account.clone(),
+        evidence_dir: gog.gmail_evidence_dir.clone(),
+        home: gog.home.clone(),
+        keyring_backend: gog.keyring_backend.clone(),
+        keyring_password: gog.keyring_password.clone(),
+        ..GmailSettings::default()
     }
 }
 
@@ -225,6 +241,67 @@ mod tests {
 
     fn all_sources() -> SourceRegistry {
         SourceRegistry::from_config(&AppConfig::default(), Vault::new("/unused"), 30)
+    }
+
+    /// A `gog` stand-in for the Gmail source. It answers one search and one full
+    /// get with canned JSON, and it refuses any call for another account or
+    /// command, so a fetch that reads the wrong config fails here.
+    #[cfg(unix)]
+    const GOG_STAND_IN: &str = r#"#!/bin/sh
+case "$*" in
+  *--account=owner@example.com*) ;;
+  *) echo "unexpected account: $*" >&2; exit 1 ;;
+esac
+case "$*" in
+  *"gmail messages search"*)
+    echo '{"messages":[{"id":"a1","labels":["INBOX"]}]}' ;;
+  *"gmail get"*)
+    echo '{"message":{"id":"a1","threadId":"t1","internalDate":"1793012400000","labelIds":["INBOX"],"payload":{"mimeType":"text/plain","headers":[],"body":{"size":0}}},"headers":{"from":"Alice <alice@example.com>","subject":"Hello"},"body":"hi"}' ;;
+  *) echo "unexpected call: $*" >&2; exit 1 ;;
+esac
+"#;
+
+    /// The gmail entry, built from `[gog]` in a test config, fetches through the
+    /// configured account and writes its evidence to the configured directory.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn gmail_entry_fetches_with_the_account_and_evidence_dir_from_config() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let evidence = dir.path().join("originals");
+        let script = dir.path().join("gog");
+        std::fs::write(&script, GOG_STAND_IN).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let config = AppConfig {
+            gog: GogConfig {
+                account: "owner@example.com".into(),
+                gmail_evidence_dir: evidence.to_string_lossy().into_owned(),
+                ..GogConfig::default()
+            },
+            ..AppConfig::default()
+        };
+        let mut gmail = gmail_settings(&config.gog);
+        gmail.executable = script;
+        let registry =
+            SourceRegistry::build(&config, Vault::new(dir.path().join("vault")), 30, gmail);
+        let state = SyncState::open(&kb_core::KbConfig {
+            data_dir: dir.path().join("kb"),
+        })
+        .unwrap();
+
+        let entry = registry.get("gmail").expect("gmail is registered");
+        let records = entry.fetcher.fetch(&state).await.unwrap();
+
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].title, "Hello");
+        assert_eq!(
+            std::fs::read_dir(evidence.join("messages"))
+                .unwrap()
+                .count(),
+            1,
+            "the manifest is written under the configured evidence directory"
+        );
     }
 
     /// `kb sync` with no arguments must keep the set and order it always synced.
