@@ -869,3 +869,49 @@ mod parser_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod routing_tests {
+    use super::*;
+
+    #[test]
+    fn unreadable_task_is_not_routed_and_its_path_is_logged() {
+        let dir =
+            std::env::temp_dir().join(format!("pasta-route-unreadable-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("00-09 System/00 Management/00.02 Tasks")).unwrap();
+        fs::write(
+            dir.join("jdex-registry.json"),
+            r#"{"entries":[{"jd_id":"00.02","label":"Tasks","state":"management","role":"tasks"}]}"#,
+        )
+        .unwrap();
+        let vault = Vault::new(&dir);
+        let tasks = vault.tasks().unwrap();
+        fs::create_dir_all(tasks.join("Observability")).unwrap();
+        fs::write(
+            tasks.join("Observability.md"),
+            "alerting dashboards cluster\n",
+        )
+        .unwrap();
+        // Read as empty, the title falls back to the file name, which matches the initiative.
+        let task = tasks.join("alerting-dashboards-cluster.md");
+        // A pending task that is not UTF-8, so it cannot be read as text.
+        let bytes = b"---\nstatus: pending\n---\n\xff\xfe\n".to_vec();
+        fs::write(&task, &bytes).unwrap();
+
+        route_new_tasks_sync(&vault);
+        let after = fs::read(&task);
+        let moved = tasks
+            .join("Observability/alerting-dashboards-cluster.md")
+            .exists();
+        let _ = fs::remove_dir_all(&dir);
+
+        assert_eq!(after.unwrap(), bytes);
+        assert!(!moved);
+        let log = fs::read_to_string(crate::util::log_dir().join("scheduler.log")).unwrap();
+        assert!(
+            log.contains(&format!("cannot read {}", task.display())),
+            "the log must name the task's path: {log}"
+        );
+    }
+}
