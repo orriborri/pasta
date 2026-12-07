@@ -78,7 +78,7 @@ fn backfill_issue_tags(vault: &Vault) {
     if tagged > 0 {
         crate::util::log(
             "vault-manager",
-            &format!("tagged {} linear tasks with issue id", tagged),
+            &format!("tagged {tagged} linear tasks with issue id"),
         );
     }
 }
@@ -160,21 +160,21 @@ fn deduplicate_tasks(vault: &Vault) {
     if deduped > 0 {
         crate::util::log(
             "vault-manager",
-            &format!("deduplicated {} task files", deduped),
+            &format!("deduplicated {deduped} task files"),
         );
     }
 }
 
 /// Extract a normalized work-item key from a URL.
-/// e.g. "https://gitlab.com/readpeak/mononode/-/merge_requests/2955" → "gl:readpeak/mononode!2955"
-/// e.g. "https://linear.app/readpeak/issue/AD-360/..." → "lin:AD-360"
+/// e.g. `https://gitlab.com/readpeak/mononode/-/merge_requests/2955` → `gl:readpeak/mononode!2955`
+/// e.g. `https://linear.app/readpeak/issue/AD-360/...` → `lin:AD-360`
 fn extract_work_item_key(url: &str) -> Option<String> {
     let url = url.trim_matches('"');
     if url.contains("merge_requests/") {
         let after_host = url.strip_prefix("https://gitlab.com/")?;
         let (project, rest) = after_host.split_once("/-/merge_requests/")?;
         let iid = rest.split(&['/', '?', '#'][..]).next()?;
-        Some(format!("gl:{}!{}", project, iid))
+        Some(format!("gl:{project}!{iid}"))
     } else if url.contains("linear.app") && url.contains("/issue/") {
         let after_issue = url.split("/issue/").nth(1)?;
         let identifier = after_issue.split('/').next()?;
@@ -193,7 +193,7 @@ fn extract_mr_from_name(name: &str) -> Option<String> {
         if *part == "mr" || *part == "mrs" {
             if let Some(next) = parts.get(i + 1) {
                 if next.chars().all(|c| c.is_ascii_digit()) && next.len() >= 2 {
-                    return Some(format!("mr:{}", next));
+                    return Some(format!("mr:{next}"));
                 }
             }
         }
@@ -232,10 +232,7 @@ fn close_merged_mr_tasks(vault: &Vault) {
 
         // Check MR state via glab
         let output = std::process::Command::new("glab")
-            .args([
-                "api",
-                &format!("projects/{}/merge_requests/{}", project, iid),
-            ])
+            .args(["api", &format!("projects/{project}/merge_requests/{iid}")])
             .output()
             .ok();
         let Some(output) = output else {
@@ -321,12 +318,12 @@ fn cleanup_old_logs() {
     let Ok(entries) = fs::read_dir(&log_dir) else {
         return;
     };
-    let cutoff = std::time::SystemTime::now() - std::time::Duration::from_secs(7 * 86400);
+    let cutoff = std::time::SystemTime::now() - std::time::Duration::from_hours(168);
     for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().is_some_and(|e| e == "log") {
             if let Ok(meta) = fs::metadata(&path) {
-                if meta.modified().ok().is_some_and(|m| m < cutoff) {
+                if meta.modified().is_ok_and(|m| m < cutoff) {
                     logged("cannot remove old log", &path, fs::remove_file(&path));
                 }
             }
@@ -355,7 +352,7 @@ fn update_triage_patterns(vault: &Vault) {
         if let Ok(d) = NaiveDate::parse_from_str(&p.last_updated, "%Y-%m-%d") {
             if d < cutoff {
                 p.hits = p.hits.saturating_sub(1);
-                p.last_updated = today.clone();
+                p.last_updated.clone_from(&today);
             }
         }
         p.hits > 0
@@ -391,7 +388,7 @@ fn update_triage_patterns(vault: &Vault) {
             .split(|c: char| !c.is_alphanumeric())
             .filter(|w| w.len() > 3)
             .take(3)
-            .map(|s| s.to_string())
+            .map(std::string::ToString::to_string)
             .collect();
         if keywords.is_empty() {
             continue;
@@ -402,29 +399,26 @@ fn update_triage_patterns(vault: &Vault) {
             .iter_mut()
             .find(|p| p.source == source && p.keywords.iter().any(|kw| keywords.contains(kw)));
 
-        match matched {
-            Some(p) => {
-                if p.column == column {
-                    p.hits += 1;
-                } else {
-                    p.misses += 1;
-                }
-                p.last_updated = today.clone();
+        if let Some(p) = matched {
+            if p.column == column {
+                p.hits += 1;
+            } else {
+                p.misses += 1;
             }
-            None => {
-                // Don't create rule yet — track in a simple way
-                // Check if we've seen this source+keyword combo enough times
-                let existing_count = patterns.iter().filter(|p| p.source == source).count();
-                if existing_count < 20 {
-                    patterns.push(TriagePattern {
-                        source: source.clone(),
-                        keywords,
-                        column: column.to_string(),
-                        hits: 1,
-                        misses: 0,
-                        last_updated: today.clone(),
-                    });
-                }
+            p.last_updated.clone_from(&today);
+        } else {
+            // Don't create rule yet — track in a simple way
+            // Check if we've seen this source+keyword combo enough times
+            let existing_count = patterns.iter().filter(|p| p.source == source).count();
+            if existing_count < 20 {
+                patterns.push(TriagePattern {
+                    source: source.clone(),
+                    keywords,
+                    column: column.clone(),
+                    hits: 1,
+                    misses: 0,
+                    last_updated: today.clone(),
+                });
             }
         }
     }
@@ -549,7 +543,7 @@ fn route_new_tasks_sync(vault: &Vault) {
     if moved > 0 {
         crate::util::log(
             "route-tasks",
-            &format!("moved {} tasks to initiative folders", moved),
+            &format!("moved {moved} tasks to initiative folders"),
         );
     }
 }
@@ -573,7 +567,7 @@ fn match_project_to_initiative(project: &str, initiative: &str) -> bool {
     }
 }
 
-/// Async version using LanceDB embeddings for semantic matching
+/// Async version using `LanceDB` embeddings for semantic matching
 pub async fn route_new_tasks_semantic(vault: &Vault, embedder: Arc<Embedder>) {
     let Some(tasks_dir) = tasks_dir_or_log(vault, "route new tasks") else {
         return;
@@ -641,10 +635,7 @@ pub async fn route_new_tasks_semantic(vault: &Vault, embedder: Arc<Embedder>) {
         }
     }
     if moved > 0 {
-        crate::util::log(
-            "route-tasks",
-            &format!("semantically routed {} tasks", moved),
-        );
+        crate::util::log("route-tasks", &format!("semantically routed {moved} tasks"));
     }
 }
 

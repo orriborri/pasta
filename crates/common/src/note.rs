@@ -6,6 +6,8 @@
 //! including the trailing newline. Frontmatter is single-line `key: value`
 //! pairs; multi-line values are not handled.
 
+use std::fmt::Write as _;
+
 /// Byte offsets of the fence in `content`: `(inner_start, inner_end, body_start)`.
 /// The frontmatter text is `inner_start..inner_end`; the body starts at `body_start`.
 fn fence(content: &str) -> Option<(usize, usize, usize)> {
@@ -73,7 +75,7 @@ pub fn set(content: &str, key: &str, value: &str) -> String {
     let mut replaced = false;
     for line in content[start..end].split_inclusive('\n') {
         if !replaced && line.starts_with(&prefix) {
-            out.push_str(&format!("{key}: {value}{}", line_ending(line)));
+            let _ = write!(out, "{key}: {value}{}", line_ending(line));
             replaced = true;
         } else {
             out.push_str(line);
@@ -84,7 +86,7 @@ pub fn set(content: &str, key: &str, value: &str) -> String {
             "" => "\n",
             opening => opening,
         };
-        out.push_str(&format!("{key}: {value}{eol}"));
+        let _ = write!(out, "{key}: {value}{eol}");
     }
     out.push_str(&content[end..]);
     out

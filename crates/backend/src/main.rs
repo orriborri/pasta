@@ -11,6 +11,7 @@ pub mod util;
 mod vault_organize;
 
 use std::fs;
+use std::os::unix::io::AsRawFd;
 use std::sync::Arc;
 use tokio::net::UnixListener;
 use tracing_subscriber::{fmt, prelude::*, EnvFilter};
@@ -26,7 +27,7 @@ pub use util::get_rss_mb;
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     if let Some(err) = pasta_common::config::init() {
-        eprintln!("config: {}", err);
+        eprintln!("config: {err}");
     }
 
     let log_level = &pasta_common::config::get().general.log_level;
@@ -104,7 +105,6 @@ async fn main() -> anyhow::Result<()> {
         .write(true)
         .truncate(false)
         .open(&lock_path)?;
-    use std::os::unix::io::AsRawFd;
     if unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         eprintln!("Another pasta-backend is already running");
         std::process::exit(1);

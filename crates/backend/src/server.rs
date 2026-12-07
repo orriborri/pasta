@@ -50,13 +50,12 @@ async fn handle_client(stream: UnixStream, state: AppState) {
     loop {
         line.clear();
         match reader.read_line(&mut line).await {
-            Ok(0) => break,
+            Ok(0) | Err(_) => break,
             Ok(_) => {
                 if let Ok(cmd) = serde_json::from_str::<Command>(&line) {
                     commands::handle(cmd, &state, &tx).await;
                 }
             }
-            Err(_) => break,
         }
     }
 

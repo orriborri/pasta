@@ -93,7 +93,7 @@ fn storage_followup_proposal_carries_a_recommendation() {
 }
 
 /// The evidence document names three items a follow-up must address:
-/// whether to index the `vault` source, whether LanceDB should be persistent
+/// whether to index the `vault` source, whether `LanceDB` should be persistent
 /// or rebuilt in-memory, and whether Parquet reads need file-level pushdown.
 /// The follow-up proposal must engage with at least the vault-indexing
 /// question, since that is the one the evidence flags as silently masking

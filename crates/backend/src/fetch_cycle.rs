@@ -7,7 +7,7 @@ use crate::util::log;
 
 /// Run a complete fetch cycle: fetch via kb-fetchers, write `.feeds/` markdown,
 /// index into search stores, and generate the daily note. Called by both the
-/// scheduler and the ForceFetch command.
+/// scheduler and the `ForceFetch` command.
 pub async fn run(event_tx: Option<EventTx>, embedder: Arc<Embedder>) {
     let sources = kb_sync::scheduled_sources();
 

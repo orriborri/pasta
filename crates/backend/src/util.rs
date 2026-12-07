@@ -5,10 +5,11 @@ use std::path::{Path, PathBuf};
 
 /// `logs/` next to the config file, so the log location does not depend on the working directory.
 fn log_dir_for(config_path: &Path) -> PathBuf {
-    let dir = config_path.parent().unwrap_or(Path::new("."));
+    let dir = config_path.parent().unwrap_or_else(|| Path::new("."));
     dir.join("logs")
 }
 
+#[must_use]
 pub fn log_dir() -> PathBuf {
     // Tests log under the temp directory, not into the user's config directory.
     #[cfg(test)]
@@ -40,12 +41,14 @@ fn append_line(path: &Path, agent: &str, msg: &str) -> io::Result<()> {
     )
 }
 
+#[must_use]
+// Page counts stay far below 2^52, so the f64 conversion is exact.
+#[allow(clippy::cast_precision_loss)]
 pub fn get_rss_mb() -> f64 {
     fs::read_to_string("/proc/self/statm")
         .ok()
         .and_then(|s| s.split_whitespace().nth(1)?.parse::<u64>().ok())
-        .map(|pages| pages as f64 * 4096.0 / 1_048_576.0)
-        .unwrap_or(0.0)
+        .map_or(0.0, |pages| pages as f64 * 4096.0 / 1_048_576.0)
 }
 
 #[cfg(test)]

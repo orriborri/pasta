@@ -4,10 +4,10 @@ use std::path::{Path, PathBuf};
 
 use crate::note;
 
-/// The JDex registry file at the vault root. Its entries may carry a `role`.
+/// The `JDex` registry file at the vault root. Its entries may carry a `role`.
 pub const REGISTRY_FILE: &str = "jdex-registry.json";
 
-/// A management-area job that the JDex registry gives to one JD ID.
+/// A management-area job that the `JDex` registry gives to one JD ID.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Role {
     /// Where captures and unsorted items wait for a human to file them.
@@ -386,7 +386,7 @@ impl Vault {
         path
     }
 
-    /// The JD IDs the JDex registry marks `approved`, in registry order. The
+    /// The JD IDs the `JDex` registry marks `approved`, in registry order. The
     /// registry is read on each call.
     ///
     /// # Errors
@@ -402,7 +402,7 @@ impl Vault {
         parse_approved(&text).map_err(registry_error)
     }
 
-    /// The folder of the JD ID that the JDex registry gives `role`. The
+    /// The folder of the JD ID that the `JDex` registry gives `role`. The
     /// registry is `jdex-registry.json` at the vault root, read on each call
     /// so edits take effect at once.
     ///
@@ -701,6 +701,7 @@ fn parse_task(path: &Path) -> Option<Task> {
     })
 }
 
+#[must_use]
 pub fn load_waiting(vault: &Vault) -> Vec<WaitingItem> {
     let path = vault.waiting();
     let Ok(content) = fs::read_to_string(&path) else {
@@ -711,7 +712,7 @@ pub fn load_waiting(vault: &Vault) -> Vec<WaitingItem> {
         .lines()
         .filter(|l| l.starts_with("| 20"))
         .filter_map(|l| {
-            let cols: Vec<&str> = l.split('|').map(|s| s.trim()).collect();
+            let cols: Vec<&str> = l.split('|').map(str::trim).collect();
             if cols.len() >= 4 {
                 Some(WaitingItem {
                     date: cols[1].to_string(),
@@ -1052,7 +1053,7 @@ mod tests {
         );
     }
 
-    /// A JDex tree with `41.13 Training` and `41.12 Pilot` under one category,
+    /// A `JDex` tree with `41.13 Training` and `41.12 Pilot` under one category,
     /// beside folders named `41.1 …` and `41.130 …` that only look like
     /// `41.13`, a garden area for a second category, and the management area
     /// `00-09`.
@@ -1468,6 +1469,7 @@ mod tests {
     }
 }
 
+#[must_use]
 pub fn load_feeds(vault: &Vault) -> Vec<Feed> {
     let dir = vault.feeds();
     let Ok(entries) = fs::read_dir(&dir) else {

@@ -113,10 +113,7 @@ fn section<'a>(content: &'a str, key: &str) -> Option<&'a str> {
         })
         .find(|(_, line)| !line.trim().is_empty() && !line.starts_with([' ', '\t']))
         .map(|(offset, _)| offset);
-    Some(match end {
-        Some(offset) => &rest[..offset],
-        None => rest,
-    })
+    Some(end.map_or(rest, |offset| &rest[..offset]))
 }
 
 fn read_ci_workflow() -> String {

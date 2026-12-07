@@ -94,6 +94,8 @@ pub fn spawn(state: AppState) {
     });
 }
 
+// Config intervals are small minute counts, so the u64 to i64 cast never wraps.
+#[allow(clippy::cast_possible_wrap)]
 async fn run_native_schedules(state: &AppState) {
     let now = Local::now();
     let config = &config::get().schedules;

@@ -11,10 +11,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 static TEMP_CONFIG: OnceLock<PathBuf> = OnceLock::new();
 
-/// Writes a minimal config into a fresh temporary directory and sets
-/// `PASTA_CONFIG` to it. The vault and kb data directory are inside that
+/// Writes a minimal config into a fresh temporary directory.
+///
+/// Sets `PASTA_CONFIG` to it. The vault and kb data directory are inside that
 /// temporary directory too, so nothing reads or writes the user's real data.
 /// Returns the config path. Idempotent within a process.
+///
+/// # Panics
+///
+/// Panics if the temporary config directory or file cannot be written.
 pub fn use_temp_config() -> &'static Path {
     TEMP_CONFIG
         .get_or_init(|| {

@@ -1,9 +1,9 @@
-//! Tests for kb_config() function and KbConfig resolution.
+//! Tests for `kb_config()` function and `KbConfig` resolution.
 //!
 //! These tests verify that:
-//! 1. kb_config() uses configured data_dir consistently
-//! 2. There is exactly one KbConfig resolution site
-//! 3. All components use the same default when data_dir is unset
+//! 1. `kb_config()` uses configured `data_dir` consistently
+//! 2. There is exactly one `KbConfig` resolution site
+//! 3. All components use the same default when `data_dir` is unset
 
 use kb_core::KbConfig;
 use pasta_common::config;

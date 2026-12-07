@@ -11,6 +11,12 @@ pub struct NativeSchedule {
     pub running: bool,
 }
 
+/// Path of the backend socket, `~/.pasta/pasta.sock`.
+///
+/// # Panics
+///
+/// Panics if the home directory cannot be found.
+#[must_use]
 pub fn socket_path() -> PathBuf {
     dirs::home_dir().unwrap().join(".pasta/pasta.sock")
 }
