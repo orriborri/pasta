@@ -246,7 +246,7 @@ impl ParquetStore {
                 }
             }
         }
-        warn_once_per_tag(&skipped);
+        warn_once_per_value(&skipped);
         Ok(records)
     }
 
@@ -462,35 +462,43 @@ fn parse_list(value: &str) -> Vec<String> {
     })
 }
 
-/// Records a read skipped because their source tag is unknown, by tag: how
-/// many, and the ID of the first one.
-type SkippedRecords = BTreeMap<String, (usize, String)>;
+/// Records a read skipped because a stored value is unreadable, keyed by column
+/// and bad value: how many, and the ID of the first one.
+type SkippedRecords = BTreeMap<(&'static str, String), (usize, String)>;
 
-/// Unknown source tags already warned about by this process.
-static WARNED_SOURCE_TAGS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+/// Bad column values already warned about by this process.
+static WARNED_VALUES: Mutex<BTreeSet<(&'static str, String)>> = Mutex::new(BTreeSet::new());
 
-/// Warn about each unknown source tag once per process, with the count from
+/// Count a record skipped because `column` holds the unreadable `value`.
+fn note_skipped(skipped: &mut SkippedRecords, column: &'static str, value: &str, id: &str) {
+    skipped
+        .entry((column, value.to_string()))
+        .or_insert_with(|| (0, id.to_string()))
+        .0 += 1;
+}
+
+/// Warn about each bad column value once per process, with the count from
 /// this read. The corpus is read on every query, so a warning per read would
 /// repeat on every search.
-fn warn_once_per_tag(skipped: &SkippedRecords) {
-    let mut warned = WARNED_SOURCE_TAGS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    for (tag, (count, first_id)) in skipped {
-        if warned.insert(tag.clone()) {
+fn warn_once_per_value(skipped: &SkippedRecords) {
+    let mut warned = WARNED_VALUES.lock().unwrap_or_else(PoisonError::into_inner);
+    for ((column, value), (count, first_id)) in skipped {
+        if warned.insert((column, value.clone())) {
             tracing::warn!(
-                tag,
+                column,
+                value,
                 count,
                 first_id,
-                "skipping stored records with an unknown source tag; they are not read back \
-                 (warned once per tag)"
+                "skipping stored records with an unreadable value; they are not read back \
+                 (warned once per value)"
             );
         }
     }
 }
 
-/// The records in `batch`. A record with an unknown source tag is left out and
-/// counted in `skipped`.
+/// The records in `batch`. A record whose source or kind is unknown, or whose
+/// timestamp does not parse, is left out and counted in `skipped`: it is never
+/// read back as a default value.
 fn batch_to_records(batch: &RecordBatch, skipped: &mut SkippedRecords) -> Vec<Record> {
     let get_str = |name: &str| -> Option<&StringArray> {
         batch
@@ -519,24 +527,37 @@ fn batch_to_records(batch: &RecordBatch, skipped: &mut SkippedRecords) -> Vec<Re
             let s =
                 |arr: Option<&StringArray>| arr.map(|a| a.value(i).to_string()).unwrap_or_default();
             let url = s(urls);
+            let id = ids.value(i);
             let tag = sources.map_or("slack", |a| a.value(i));
             let Some(source) = parse_source(tag, &url) else {
-                skipped
-                    .entry(tag.to_string())
-                    .or_insert_with(|| (0, ids.value(i).to_string()))
-                    .0 += 1;
+                note_skipped(skipped, "source", tag, id);
+                return None;
+            };
+            let kind_tag = kinds.map_or("message", |a| a.value(i));
+            let Some(kind) = Kind::from_tag(kind_tag) else {
+                note_skipped(skipped, "kind", kind_tag, id);
+                return None;
+            };
+            let created = s(created_ats);
+            let Some(created_at) = parse_dt(&created) else {
+                note_skipped(skipped, "created_at", &created, id);
+                return None;
+            };
+            let updated = s(updated_ats);
+            let Some(updated_at) = parse_dt(&updated) else {
+                note_skipped(skipped, "updated_at", &updated, id);
                 return None;
             };
             Some(Record {
-                id: ids.value(i).to_string(),
+                id: id.to_string(),
                 source,
-                kind: parse_kind(kinds.map_or("message", |a| a.value(i))),
+                kind,
                 title: s(titles),
                 content: s(contents),
                 author: s(authors),
                 participants: parse_list(&s(participants)),
-                created_at: parse_dt(&s(created_ats)),
-                updated_at: parse_dt(&s(updated_ats)),
+                created_at,
+                updated_at,
                 url,
                 thread_id: s(thread_ids),
                 entities: parse_list(&s(entities)),
@@ -561,12 +582,11 @@ fn parse_source(tag: &str, url: &str) -> Option<Source> {
     }
 }
 
-fn parse_kind(s: &str) -> Kind {
-    Kind::from_tag(s).unwrap_or(Kind::Message)
-}
-
-fn parse_dt(s: &str) -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339(s).map_or_else(|_| Utc::now(), |dt| dt.with_timezone(&Utc))
+/// The UTC time in an RFC 3339 string, or `None` when it does not parse.
+fn parse_dt(s: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(s)
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc))
 }
 
 #[cfg(test)]
@@ -728,15 +748,73 @@ mod tests {
         }
     }
 
-    /// A batch holding `record` with its `source` column replaced by `tag`,
-    /// as a newer or misspelled source would have written it.
-    fn batch_with_source_tag(record: &Record, tag: &str) -> RecordBatch {
+    /// A batch holding `record` with its `column` replaced by `value`, as a
+    /// newer or misspelled build would have written it.
+    fn batch_with_value(record: &Record, column: &str, value: &str) -> RecordBatch {
         let schema = ParquetStore::schema();
         let batch = ParquetStore::records_to_batch(&[record], &schema).unwrap();
         let mut columns = batch.columns().to_vec();
-        let source_column = schema.index_of("source").unwrap();
-        columns[source_column] = Arc::new(StringArray::from(vec![tag; batch.num_rows()]));
+        let column_index = schema.index_of(column).unwrap();
+        columns[column_index] = Arc::new(StringArray::from(vec![value; batch.num_rows()]));
         RecordBatch::try_new(batch.schema(), columns).unwrap()
+    }
+
+    #[test]
+    fn unknown_kind_or_bad_timestamp_is_skipped_not_defaulted() {
+        let kind = batch_with_value(&record_with_source("kind-1", Source::Git), "kind", "future");
+        let created = batch_with_value(
+            &record_with_source("created-1", Source::Git),
+            "created_at",
+            "yesterday",
+        );
+        let updated = batch_with_value(
+            &record_with_source("updated-1", Source::Git),
+            "updated_at",
+            "",
+        );
+        let mut skipped = SkippedRecords::new();
+
+        assert!(batch_to_records(&kind, &mut skipped).is_empty());
+        assert!(batch_to_records(&created, &mut skipped).is_empty());
+        assert!(batch_to_records(&updated, &mut skipped).is_empty());
+
+        assert_eq!(
+            skipped.get(&("kind", "future".to_string())),
+            Some(&(1, "kind-1".to_string()))
+        );
+        assert_eq!(
+            skipped.get(&("created_at", "yesterday".to_string())),
+            Some(&(1, "created-1".to_string()))
+        );
+        assert_eq!(
+            skipped.get(&("updated_at", String::new())),
+            Some(&(1, "updated-1".to_string()))
+        );
+    }
+
+    #[test]
+    fn every_kind_round_trips_through_parquet_columns() {
+        let kinds = [
+            Kind::Message,
+            Kind::Thread,
+            Kind::Issue,
+            Kind::Commit,
+            Kind::Doc,
+            Kind::Event,
+        ];
+        let schema = ParquetStore::schema();
+        for kind in kinds {
+            let record = Record {
+                kind,
+                ..record_with_source("kind-round-trip", Source::Git)
+            };
+            let batch = ParquetStore::records_to_batch(&[&record], &schema).unwrap();
+            let mut skipped = SkippedRecords::new();
+            let read = batch_to_records(&batch, &mut skipped);
+
+            assert_eq!(read.iter().map(|r| r.kind).collect::<Vec<_>>(), [kind]);
+            assert!(skipped.is_empty());
+        }
     }
 
     #[test]
@@ -750,7 +828,11 @@ mod tests {
             .write(&[record_with_source("git-1", Source::Git)])
             .unwrap();
 
-        let future = batch_with_source_tag(&record_with_source("future-1", Source::Git), "nope");
+        let future = batch_with_value(
+            &record_with_source("future-1", Source::Git),
+            "source",
+            "nope",
+        );
         let unknown_dir = dir.join("raw/nope/2026-03");
         fs::create_dir_all(&unknown_dir).unwrap();
         let file =
@@ -773,13 +855,24 @@ mod tests {
 
     #[test]
     fn skipped_records_are_counted_by_tag_with_the_first_id() {
-        let batch = batch_with_source_tag(&record_with_source("future-1", Source::Git), "nope");
-        let second = batch_with_source_tag(&record_with_source("future-2", Source::Git), "nope");
+        let batch = batch_with_value(
+            &record_with_source("future-1", Source::Git),
+            "source",
+            "nope",
+        );
+        let second = batch_with_value(
+            &record_with_source("future-2", Source::Git),
+            "source",
+            "nope",
+        );
         let mut skipped = SkippedRecords::new();
 
         assert!(batch_to_records(&batch, &mut skipped).is_empty());
         assert!(batch_to_records(&second, &mut skipped).is_empty());
 
-        assert_eq!(skipped.get("nope"), Some(&(2, "future-1".to_string())));
+        assert_eq!(
+            skipped.get(&("source", "nope".to_string())),
+            Some(&(2, "future-1".to_string()))
+        );
     }
 }
