@@ -381,3 +381,59 @@ fn proposed_ids_are_not_gmail_label_targets() {
     assert!(allow(&registry, "41.14").is_err());
     assert!(allow(&registry, "41.13").is_ok());
 }
+
+fn table_names(store: &Store) -> Vec<String> {
+    let mut query = store
+        .0
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
+        .unwrap();
+    query
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<String>>>()
+        .unwrap()
+}
+
+#[test]
+fn reads_on_a_fresh_store_create_no_label_tables() {
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    let before = table_names(&store);
+    assert!(store.gmail_label_actions(10).unwrap().is_empty());
+    assert_eq!(
+        store.gmail_label_action("missing").unwrap_err().to_string(),
+        "unknown Gmail label action"
+    );
+    assert_eq!(
+        store.gmail_label_batch("missing").unwrap_err().to_string(),
+        "unknown Gmail label batch"
+    );
+    assert_eq!(table_names(&store), before);
+    assert!(!before.iter().any(|name| name.starts_with("gmail_")));
+}
+
+#[tokio::test]
+async fn first_write_creates_the_label_tables_and_reads_then_see_them() {
+    let fixture = Fixture::new();
+    let mut store = fixture.store();
+    assert!(store.gmail_label_actions(10).unwrap().is_empty());
+    let preview = store
+        .preview_gmail_label(&fixture.context, &fixture.request, &fixture.provider)
+        .await
+        .unwrap();
+    assert_eq!(store.gmail_label_actions(10).unwrap()[0].id, preview.id);
+    assert_eq!(
+        store.gmail_label_action(&preview.id).unwrap().state,
+        State::Preview
+    );
+    // A store with action tables but no batch tables (written before backfill existed)
+    // reads the batch as unknown and does not create the batch tables.
+    assert_eq!(
+        store.gmail_label_batch("missing").unwrap_err().to_string(),
+        "unknown Gmail label batch"
+    );
+    let names = table_names(&store);
+    assert!(names.contains(&"gmail_label_actions".to_string()));
+    assert!(!names.contains(&"gmail_label_batches".to_string()));
+    assert!(!names.contains(&"gmail_backfill_cursors".to_string()));
+}
