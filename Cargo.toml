@@ -12,6 +12,7 @@ members = [
     "crates/kb-mcp",
     "crates/kb-query",
     "crates/gmail-evidence",
+    "crates/llm-wiki",
 ]
 resolver = "2"
 

@@ -1,0 +1,316 @@
+{
+  "changes_sha256": "fa7a389bfb5631b5480ce2ae8888b9f5e464aedd5eb544ac6e6d8bd123398a83",
+  "existing_page_hashes": {
+    ".llm-wiki/generated/41.13/Alpha.md": "d29234d5cc440f5ea414fa8cc52bbebb7b107d31ebb14ebda59a7cd41b014d1f",
+    ".llm-wiki/generated/41.13/Win.md": "601b8966169b1264ec9d5396cb49bff92d149d2931106d9f29d5f4a3bb9b851a",
+    ".llm-wiki/generated/41.14/.hidden/Deep.md": "1b93d95491e1aed58bd9b3a6bab28310a27d8abcc3c205ef3ac018ceaf3a7cd0",
+    ".llm-wiki/generated/41.14/NoMeta.md": "a283d0a6b95e693db3039aa8315d2aba068916fd6e12033fd7951a7de7170184"
+  },
+  "has_more": false,
+  "jobs": [
+    {
+      "candidate_pages": [],
+      "entity": ":",
+      "evidence_record_ids": [
+        "42"
+      ],
+      "existing_evidence_record_ids": [],
+      "job_id": "6e72f11a7f87d1f3",
+      "page_hashes": {},
+      "records": [
+        {
+          "created_at": "",
+          "kind": "",
+          "record_id": "42",
+          "source": "",
+          "title": "",
+          "updated_at": "",
+          "url": ""
+        }
+      ],
+      "routing_entries": [
+        {
+          "jd_id": "41.13",
+          "label": "Training"
+        },
+        {
+          "jd_id": "41.14",
+          "label": "Mgmt ünï"
+        }
+      ]
+    },
+    {
+      "candidate_pages": [],
+      "entity": "linear:AB-1",
+      "evidence_record_ids": [
+        "slack-C1-1"
+      ],
+      "existing_evidence_record_ids": [],
+      "job_id": "57dd912c578fe3ee",
+      "page_hashes": {},
+      "records": [
+        {
+          "created_at": "2026-09-23T10:00:00Z",
+          "kind": "message",
+          "record_id": "slack-C1-1",
+          "source": "slack",
+          "title": "alpha ünïcödé 🎉 \"q\" \\ \u0001",
+          "updated_at": null,
+          "url": "https://example"
+        }
+      ],
+      "routing_entries": [
+        {
+          "jd_id": "41.13",
+          "label": "Training"
+        },
+        {
+          "jd_id": "41.14",
+          "label": "Mgmt ünï"
+        }
+      ]
+    },
+    {
+      "candidate_pages": [
+        ".llm-wiki/generated/41.14/.hidden/Deep.md"
+      ],
+      "entity": "person:Alice",
+      "evidence_record_ids": [
+        "slack-C1-1"
+      ],
+      "existing_evidence_record_ids": [
+        "e-9"
+      ],
+      "job_id": "ba07a61d26593d41",
+      "page_hashes": {
+        ".llm-wiki/generated/41.14/.hidden/Deep.md": "1b93d95491e1aed58bd9b3a6bab28310a27d8abcc3c205ef3ac018ceaf3a7cd0"
+      },
+      "records": [
+        {
+          "created_at": "2026-09-23T10:00:00Z",
+          "kind": "message",
+          "record_id": "slack-C1-1",
+          "source": "slack",
+          "title": "alpha ünïcödé 🎉 \"q\" \\ \u0001",
+          "updated_at": null,
+          "url": "https://example"
+        }
+      ],
+      "routing_entries": [
+        {
+          "jd_id": "41.13",
+          "label": "Training"
+        },
+        {
+          "jd_id": "41.14",
+          "label": "Mgmt ünï"
+        }
+      ]
+    },
+    {
+      "candidate_pages": [],
+      "entity": "person:Bob",
+      "evidence_record_ids": [
+        "slack-C1-1"
+      ],
+      "existing_evidence_record_ids": [],
+      "job_id": "13048ab7dd0ee092",
+      "page_hashes": {},
+      "records": [
+        {
+          "created_at": "2026-09-23T10:00:00Z",
+          "kind": "message",
+          "record_id": "slack-C1-1",
+          "source": "slack",
+          "title": "alpha ünïcödé 🎉 \"q\" \\ \u0001",
+          "updated_at": null,
+          "url": "https://example"
+        }
+      ],
+      "routing_entries": [
+        {
+          "jd_id": "41.13",
+          "label": "Training"
+        },
+        {
+          "jd_id": "41.14",
+          "label": "Mgmt ünï"
+        }
+      ]
+    },
+    {
+      "candidate_pages": [
+        ".llm-wiki/generated/41.13/Alpha.md",
+        ".llm-wiki/generated/41.13/Win.md"
+      ],
+      "entity": "project:alpha",
+      "evidence_record_ids": [
+        "r-old",
+        "slack-C1-1"
+      ],
+      "existing_evidence_record_ids": [
+        "old-1",
+        "r-old"
+      ],
+      "job_id": "159c40bfaa068ff7",
+      "page_hashes": {
+        ".llm-wiki/generated/41.13/Alpha.md": "d29234d5cc440f5ea414fa8cc52bbebb7b107d31ebb14ebda59a7cd41b014d1f",
+        ".llm-wiki/generated/41.13/Win.md": "601b8966169b1264ec9d5396cb49bff92d149d2931106d9f29d5f4a3bb9b851a"
+      },
+      "records": [
+        {
+          "created_at": "2026-09-23T10:00:00Z",
+          "kind": "message",
+          "record_id": "slack-C1-1",
+          "source": "slack",
+          "title": "alpha ünïcödé 🎉 \"q\" \\ \u0001",
+          "updated_at": null,
+          "url": "https://example"
+        },
+        {
+          "created_at": "",
+          "kind": "",
+          "record_id": "r-old",
+          "source": "",
+          "title": "",
+          "updated_at": "",
+          "url": ""
+        }
+      ],
+      "routing_entries": [
+        {
+          "jd_id": "41.13",
+          "label": "Training"
+        },
+        {
+          "jd_id": "41.14",
+          "label": "Mgmt ünï"
+        }
+      ]
+    },
+    {
+      "candidate_pages": [],
+      "entity": "project:f",
+      "evidence_record_ids": [
+        "3.0"
+      ],
+      "existing_evidence_record_ids": [],
+      "job_id": "cded8b4c65515042",
+      "page_hashes": {},
+      "records": [
+        {
+          "created_at": "",
+          "kind": "",
+          "record_id": "3.0",
+          "source": "",
+          "title": "",
+          "updated_at": "",
+          "url": ""
+        }
+      ],
+      "routing_entries": [
+        {
+          "jd_id": "41.13",
+          "label": "Training"
+        },
+        {
+          "jd_id": "41.14",
+          "label": "Mgmt ünï"
+        }
+      ]
+    },
+    {
+      "candidate_pages": [],
+      "entity": "record:fallback-id",
+      "evidence_record_ids": [
+        "fallback-id"
+      ],
+      "existing_evidence_record_ids": [],
+      "job_id": "c305ed29aca42902",
+      "page_hashes": {},
+      "records": [
+        {
+          "created_at": "",
+          "kind": "doc",
+          "record_id": "fallback-id",
+          "source": "",
+          "title": "",
+          "updated_at": "",
+          "url": ""
+        }
+      ],
+      "routing_entries": [
+        {
+          "jd_id": "41.13",
+          "label": "Training"
+        },
+        {
+          "jd_id": "41.14",
+          "label": "Mgmt ünï"
+        }
+      ]
+    },
+    {
+      "candidate_pages": [
+        ".llm-wiki/generated/41.13/Win.md"
+      ],
+      "entity": "thread:T1",
+      "evidence_record_ids": [
+        "r-old",
+        "slack-C1-1"
+      ],
+      "existing_evidence_record_ids": [
+        "r-old"
+      ],
+      "job_id": "8865d7a7ca1f9e8c",
+      "page_hashes": {
+        ".llm-wiki/generated/41.13/Win.md": "601b8966169b1264ec9d5396cb49bff92d149d2931106d9f29d5f4a3bb9b851a"
+      },
+      "records": [
+        {
+          "created_at": "2026-09-23T10:00:00Z",
+          "kind": "message",
+          "record_id": "slack-C1-1",
+          "source": "slack",
+          "title": "alpha ünïcödé 🎉 \"q\" \\ \u0001",
+          "updated_at": null,
+          "url": "https://example"
+        },
+        {
+          "created_at": "",
+          "kind": "",
+          "record_id": "r-old",
+          "source": "",
+          "title": "",
+          "updated_at": "",
+          "url": ""
+        }
+      ],
+      "routing_entries": [
+        {
+          "jd_id": "41.13",
+          "label": "Training"
+        },
+        {
+          "jd_id": "41.14",
+          "label": "Mgmt ünï"
+        }
+      ]
+    }
+  ],
+  "next_cursor": "2026-09-23T10:00:00+00:00|slack-C1-1",
+  "plan_id": "ae98373097a6ab445ad38d269d1ed0ce6aa885665a663b9ed0d967d6dc5aa9e1",
+  "registry_sha256": "63bd11aadefa88f29535000bf848d5acbe696022d0651d75858c2203bfc1e8db",
+  "routing_entries": [
+    {
+      "jd_id": "41.13",
+      "label": "Training"
+    },
+    {
+      "jd_id": "41.14",
+      "label": "Mgmt ünï"
+    }
+  ],
+  "start_cursor": null,
+  "version": 1
+}

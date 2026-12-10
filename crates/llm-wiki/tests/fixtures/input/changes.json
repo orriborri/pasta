@@ -1,0 +1,73 @@
+{
+  "records": [
+    {
+      "record_id": "slack-C1-1",
+      "source": "slack",
+      "kind": "message",
+      "title": "alpha ünïcödé 🎉 \"q\" \\ \u0001",
+      "entities": [
+        "project:alpha",
+        "linear:AB-1",
+        "nocolon",
+        5,
+        null
+      ],
+      "author": " Alice ",
+      "participants": [
+        "Bob",
+        "?",
+        " ",
+        "unknown"
+      ],
+      "thread_id": "  T1 ",
+      "created_at": "2026-09-23T10:00:00Z",
+      "updated_at": null,
+      "url": "https://example",
+      "score": 1.5,
+      "big": 12345678901234567890,
+      "tiny": 1e-07,
+      "neg": -0.0,
+      "exp": 1e+22,
+      "nested": {
+        "z": [
+          1,
+          2.0,
+          {
+            "b": true
+          }
+        ],
+        "a": "x"
+      }
+    },
+    {
+      "id": 42,
+      "entities": "project:x:y",
+      "author": "?",
+      "thread_id": ""
+    },
+    {
+      "record_id": 0,
+      "id": "fallback-id",
+      "kind": "doc"
+    },
+    {
+      "record_id": "  ",
+      "entities": [
+        "project:skip"
+      ]
+    },
+    "not-a-record",
+    {
+      "record_id": "r-old",
+      "entities": []
+    },
+    {
+      "record_id": 3.0,
+      "entities": [
+        "project:f"
+      ]
+    }
+  ],
+  "next_cursor": "2026-09-23T10:00:00+00:00|slack-C1-1",
+  "has_more": false
+}

@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "jd_id": "41.13",
+      "label": "Training",
+      "state": "approved",
+      "publication_enabled": true
+    },
+    {
+      "jd_id": "41.14",
+      "label": "Mgmt ünï",
+      "state": "management",
+      "publication_enabled": true
+    },
+    {
+      "jd_id": "41.16",
+      "label": "Pilot",
+      "state": "proposed",
+      "publication_enabled": true
+    }
+  ]
+}

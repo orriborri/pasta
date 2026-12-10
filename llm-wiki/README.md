@@ -12,6 +12,16 @@ The toolkit deliberately does **not** contain an LLM client, scheduler, or agent
 
 Generated wiki prose is context, not evidence. New factual claims must cite Pasta record IDs using `pasta:evidence:<record_id>`.
 
+## Rust port
+
+`crates/llm-wiki` builds a `vault` binary (`cargo build -p llm-wiki`) that is a drop-in
+replacement for `vault.py`: same subcommands, flags, JSON output, refusal messages and exit
+codes. Plans, patches and `state.json` are interchangeable between the two, so a plan made by one
+can be applied and advanced by the other. `crates/llm-wiki/tests/fixtures/` holds output written
+by `vault.py`, and the Rust tests check that the binary writes the same bytes; regenerate it with
+`python3 crates/llm-wiki/tests/fixtures/regenerate.py` when `vault.py` changes. `vault.py` stays
+the one the upkeep scripts and skills call until they are switched over.
+
 ## Personal agent skills
 
 The agent skills that drive this toolkit (`llm-wiki`, `personal-agent`, `raw-inbox-memory`, `daily-plan`, `weekly-review`) live in `agent/skills/`. See `agent/skills/README.md`; install with:
