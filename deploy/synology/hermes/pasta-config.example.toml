@@ -3,15 +3,8 @@
 [general]
 vault_path = "/vault"
 [kb]
-data_dir = "/kb"
+data_dir = "/kb"  # mounted read-only; ingest writes it
 write_vault_metadata = false
 internal_domains = []
 internal_slack = false
 
-# NAS file-tree source (`kb sync files`). Reads only folders whose JD ID is
-# approved in /vault/jdex-registry.json. MarkItDown is installed in the image.
-[files]
-root = "/vault"
-markitdown = "/usr/local/bin/markitdown"
-# Files larger than this many bytes are listed as not indexed. 0 means no limit.
-max_bytes = 0

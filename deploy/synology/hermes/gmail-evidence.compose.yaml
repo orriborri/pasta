@@ -1,7 +1,8 @@
-# Optional overlay for durable Gmail originals, separate from /kb projections.
+# Optional overlay: read-only Gmail originals for label previews. The ingest
+# container is the only writer (ingest/gmail-evidence.compose.yaml).
 services:
   assistant:
     environment:
       PASTA_GMAIL_EVIDENCE_DIR: /evidence/gmail
     volumes:
-      - ${PASTA_GMAIL_EVIDENCE:?Set a dedicated local NAS originals directory}:/evidence/gmail
+      - ${PASTA_GMAIL_EVIDENCE:?Set a dedicated local NAS originals directory}:/evidence/gmail:ro

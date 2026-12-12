@@ -57,8 +57,14 @@ Repeat for at most $PAGES change pages:
 
 Do not write anything outside $WIKI and $RUN. Do not edit canonical JDex originals; use enabled JD IDs for generated proposals. End with one line: pages processed, patches applied, patches rejected, final cursor."
 
+# Containers have no user-level MCP setup; WIKI_MCP_CONFIG names the pasta-kb server there.
+MCP_ARGS=()
+if [[ -n "${WIKI_MCP_CONFIG:-}" ]]; then
+  MCP_ARGS=(--mcp-config "$WIKI_MCP_CONFIG")
+fi
+
 status=0
-claude -p "$PROMPT" \
+claude -p "$PROMPT" ${MCP_ARGS[@]+"${MCP_ARGS[@]}"} \
   --max-budget-usd "$BUDGET" \
   --add-dir "$TOOLKIT" "$RUN" \
   --allowedTools "Bash(python3 $TOOLKIT/vault.py *)" "Bash(kb changes *)" Read Glob Grep \

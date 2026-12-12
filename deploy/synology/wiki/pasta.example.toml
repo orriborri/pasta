@@ -1,0 +1,6 @@
+# Wiki-container Pasta config: mount as /config/pasta.toml. Read-only indexes.
+[general]
+vault_path = "/vault"
+[kb]
+data_dir = "/kb"
+write_vault_metadata = false

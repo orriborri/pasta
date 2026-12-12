@@ -1,0 +1,62 @@
+name: Deploy images
+on:
+  pull_request:
+    paths:
+      - 'deploy/synology/**'
+      - 'llm-wiki/run-upkeep.sh'
+      - '.github/workflows/deploy-images.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'deploy/synology/**'
+      - 'llm-wiki/run-upkeep.sh'
+      - '.github/workflows/deploy-images.yml'
+env:
+  # Dummy values: `compose config` only needs the required variables set.
+  PASTA_KB_DATA: /tmp/kb
+  PASTA_VAULT: /tmp/vault
+  PASTA_ASSISTANT_DATA: /tmp/assistant
+  PASTA_INGEST_CONFIG: /tmp/ingest.toml
+  PASTA_INGEST_TOOLS: /tmp/tools
+  PASTA_INGEST_HOME: /tmp/ingest-home
+  PASTA_GMAIL_EVIDENCE: /tmp/evidence
+  PASTA_WIKI_CONFIG: /tmp/wiki.toml
+  PASTA_WIKI_PROVIDER_ENV: /tmp/wiki.env
+  PASTA_WIKI_STATE: /tmp/wiki-state
+  CLAUDE_CODE_VERSION: 2.1.346
+  HERMES_IMAGE: example.invalid/hermes@sha256:0000000000000000000000000000000000000000000000000000000000000000
+  HERMES_PROVIDER_ENV: /tmp/hermes.env
+  HERMES_DATA: /tmp/hermes
+  TELEGRAM_BOT_TOKEN: dummy
+  TELEGRAM_ALLOWED_USERS: '1'
+jobs:
+  compose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: touch /tmp/wiki.env /tmp/hermes.env
+      - run: docker compose -f deploy/synology/ingest/compose.yaml -f deploy/synology/ingest/gmail-evidence.compose.yaml config --quiet
+      - run: docker compose -f deploy/synology/wiki/compose.yaml config --quiet
+      - run: docker compose -f deploy/synology/hermes/compose.yaml -f deploy/synology/hermes/gmail-evidence.compose.yaml config --quiet
+      - name: Only ingest mounts /kb writable
+        run: |
+          set -eu
+          kb_mount() { docker compose -f "$1" config --format json | jq -r --arg s "$2" '.services[$s].volumes[] | select(.target == "/kb") | .read_only // false'; }
+          test "$(kb_mount deploy/synology/ingest/compose.yaml ingest)" = false
+          test "$(kb_mount deploy/synology/wiki/compose.yaml wiki)" = true
+          test "$(kb_mount deploy/synology/hermes/compose.yaml assistant)" = true
+  ingest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -f deploy/synology/ingest/Dockerfile -t pasta-ingest:ci .
+      - run: docker run --rm --network none --entrypoint kb pasta-ingest:ci --help
+      - run: docker run --rm --network none --entrypoint markitdown pasta-ingest:ci --help
+  wiki:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -f deploy/synology/wiki/Dockerfile --build-arg CLAUDE_CODE_VERSION="$CLAUDE_CODE_VERSION" -t pasta-wiki:ci .
+      - run: docker run --rm --network none --entrypoint claude pasta-wiki:ci --version
+      - run: docker run --rm --network none --entrypoint kb pasta-wiki:ci --help
+      - run: docker run --rm --network none --entrypoint python3 pasta-wiki:ci /opt/pasta/llm-wiki/vault.py --help

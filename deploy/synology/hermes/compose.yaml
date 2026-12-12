@@ -19,7 +19,8 @@ services:
     volumes:
       - ${HERMES_DATA:?Set local Hermes state directory}:/opt/data
       - ${PASTA_ASSISTANT_DATA:?Set local attention state directory}:/data
-      - ${PASTA_KB_DATA:?Set local search index directory}:/kb
+      # Read-only: the ingest container is the only writer of the indexes.
+      - ${PASTA_KB_DATA:?Set local search index directory}:/kb:ro
       - ${PASTA_VAULT:?Set canonical JDex vault directory}:/vault:ro
     security_opt:
       - no-new-privileges:true

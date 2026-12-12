@@ -19,7 +19,11 @@ def write_config(path: Path, vault: Path | None) -> Path:
 
 
 def base_env(home: Path, pasta_config: str | None) -> dict:
-    env = {k: v for k, v in os.environ.items() if k not in ("PASTA_CONFIG", "PASTA_VAULT_PATH")}
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("PASTA_CONFIG", "PASTA_VAULT_PATH", "WIKI_MCP_CONFIG")
+    }
     env["HOME"] = str(home)
     if pasta_config is not None:
         env["PASTA_CONFIG"] = pasta_config
@@ -132,14 +136,26 @@ class RunUpkeepConfigTests(unittest.TestCase):
         self.fakebin.mkdir()
         self.ran_in = self.root / "ran-in.txt"
         claude = self.fakebin / "claude"
-        claude.write_text('#!/bin/sh\npwd > "$FAKE_CLAUDE_OUT"\n', encoding="utf-8")
+        self.args = self.root / "claude-args.txt"
+        claude.write_text(
+            '#!/bin/sh\npwd > "$FAKE_CLAUDE_OUT"\nprintf "%s\\n" "$@" > "$FAKE_CLAUDE_ARGS"\n',
+            encoding="utf-8",
+        )
         claude.chmod(0o755)
 
     def tearDown(self):
         self._td.cleanup()
 
-    def run_upkeep(self, pasta_config: str | None, vault_path: str | None = None):
+    def run_upkeep(
+        self,
+        pasta_config: str | None,
+        vault_path: str | None = None,
+        mcp_config: str | None = None,
+    ):
         env = base_env(self.home, pasta_config)
+        if mcp_config is not None:
+            env["WIKI_MCP_CONFIG"] = mcp_config
+        env["FAKE_CLAUDE_ARGS"] = str(self.args)
         if vault_path is not None:
             env["PASTA_VAULT_PATH"] = vault_path
         env["PATH"] = f"{self.fakebin}{os.pathsep}{env.get('PATH', '')}"
@@ -207,6 +223,18 @@ class RunUpkeepConfigTests(unittest.TestCase):
         result = self.run_upkeep(str(config), vault_path=str(env_vault))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(Path(self.ran_in.read_text().strip()).resolve(), env_vault.resolve())
+
+    def test_wiki_mcp_config_is_passed_to_the_agent(self):
+        result = self.run_upkeep(None, mcp_config="/opt/pasta/wiki-mcp.json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = self.args.read_text().splitlines()
+        self.assertIn("--mcp-config", args)
+        self.assertEqual(args[args.index("--mcp-config") + 1], "/opt/pasta/wiki-mcp.json")
+
+    def test_no_mcp_config_flag_without_wiki_mcp_config(self):
+        result = self.run_upkeep(None)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("--mcp-config", self.args.read_text().splitlines())
 
 
 if __name__ == "__main__":
