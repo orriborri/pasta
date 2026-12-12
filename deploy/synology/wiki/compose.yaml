@@ -1,0 +1,38 @@
+# One bounded wiki upkeep pass. Schedule it (e.g. Synology Task Scheduler, daily):
+#   docker compose -f deploy/synology/wiki/compose.yaml run --rm wiki
+# The vault must already have a wiki root (`vault init`) and the llm-wiki skill
+# installed (agent/install-skills.sh --vault).
+services:
+  wiki:
+    build:
+      context: ../../..
+      dockerfile: deploy/synology/wiki/Dockerfile
+      args:
+        CLAUDE_CODE_VERSION: ${CLAUDE_CODE_VERSION:?Pin a tested Claude Code version}
+    user: "${PASTA_UID:-10001}:${PASTA_GID:-10001}"
+    restart: "no"
+    # Model credentials only, e.g. ANTHROPIC_API_KEY. No source tokens.
+    env_file:
+      - ${PASTA_WIKI_PROVIDER_ENV:?Set a private model provider env file}
+    environment:
+      TZ: Europe/Helsinki
+      WIKI_MAX_PAGES: ${WIKI_MAX_PAGES:-5}
+      WIKI_PAGE_SIZE: ${WIKI_PAGE_SIZE:-100}
+      WIKI_BUDGET_USD: ${WIKI_BUDGET_USD:-3}
+      # Optional; kb-mcp falls back to full-text search without it.
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+    volumes:
+      - ${PASTA_KB_DATA:?Set local search index directory}:/kb:ro
+      - ${PASTA_WIKI_CONFIG:?Set the wiki pasta.toml}:/config/pasta.toml:ro
+      - ${PASTA_VAULT:?Set canonical JDex vault directory}:/vault:ro
+      # The only writable part of the vault: generated pages and cursor state.
+      - ${PASTA_VAULT}/.llm-wiki:/vault/.llm-wiki
+      # Agent HOME and run logs.
+      - ${PASTA_WIKI_STATE:?Set a local wiki state directory}:/state
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL

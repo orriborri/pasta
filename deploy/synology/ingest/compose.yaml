@@ -1,0 +1,35 @@
+# One-shot ingestion. Schedule it (e.g. Synology Task Scheduler every 15 min):
+#   docker compose -f deploy/synology/ingest/compose.yaml run --rm ingest
+# A run that overlaps the previous one skips (see ingest.sh).
+services:
+  ingest:
+    build:
+      context: ../../..
+      dockerfile: deploy/synology/ingest/Dockerfile
+    user: "${PASTA_UID:-10001}:${PASTA_GID:-10001}"
+    restart: "no"
+    environment:
+      TZ: Europe/Helsinki
+      PASTA_ASSISTANT_DATABASE: /assistant/assistant.sqlite
+      # Optional; Pasta falls back to its local embedding model without it.
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GOG_ACCOUNT: ${GOG_ACCOUNT:-}
+    volumes:
+      # The only read-write mount of the indexes.
+      - ${PASTA_KB_DATA:?Set local search index directory}:/kb
+      - ${PASTA_INGEST_CONFIG:?Set the ingest pasta.toml}:/config/pasta.toml:ro
+      - ${PASTA_VAULT:?Set canonical JDex vault directory}:/vault:ro
+      # Assistant captures, read for `kb sync --source assistant`.
+      - ${PASTA_ASSISTANT_DATA:?Set local attention state directory}:/assistant:ro
+      # Source CLIs (gog, slack-api, linear-api, glab) on PATH at /opt/pasta-tools/bin.
+      - ${PASTA_INGEST_TOOLS:?Set the source CLI directory}:/opt/pasta-tools:ro
+      # HOME: source CLI auth state (writable so OAuth tokens can refresh) and
+      # the local embedding model cache. Mounted in no other container.
+      - ${PASTA_INGEST_HOME:?Set the ingest-only credentials/home directory}:/home/ingest
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL

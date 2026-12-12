@@ -12,7 +12,9 @@ Sources: [upstream Docker setup](https://github.com/NousResearch/hermes-agent/bl
 1. Build/pin an upstream Hermes image compatible with the NAS CPU. Supply its
    digest as HERMES_IMAGE. The composite Dockerfile preserves upstream's entrypoint.
 2. Provision local NAS directories for Hermes state, assistant state and Pasta
-   indexes; grant the configured UID/GID access. Mount JDex originals read-only.
+   indexes; grant the configured UID/GID access. Mount JDex originals and the
+   indexes read-only: this container never holds source credentials or writes
+   `/kb` (see `deploy/synology/README.md` for the three container roles).
    Databases must stay on local NAS storage, never SMB/NFS.
 3. Merge mcp-config.example.yaml into the Hermes state directory's config.yaml.
    Hermes filters MCP subprocess environments, so keep the explicit database path
@@ -32,12 +34,14 @@ Sources: [upstream Docker setup](https://github.com/NousResearch/hermes-agent/bl
 ## Capture workflow
 
 Configure the owner conversation to retain exact human text with `capture`, using
-an account/chat/message-qualified source_id, then call the knowledge MCP tool
-`sync_assistant_captures`. Retention and indexing are separate: a successful
-capture reports indexing `not_verified`; only a successful sync confirms its
-indexing work. On sync failure, retained versions remain available for retry.
-An operator can also schedule `kb sync --source assistant` with the existing
-scheduler. The model does not need shell or Docker access for either MCP server.
+an account/chat/message-qualified source_id. Retention and indexing are separate:
+a successful capture reports indexing `not_verified`. Indexing belongs to the
+ingest container (`deploy/synology/ingest`), which runs `kb sync --source
+assistant` on its schedule and reads `/data/assistant.sqlite` read-only; captures
+become searchable after its next run. With `/kb` mounted read-only here, the
+knowledge MCP tools `sync_assistant_captures` and `sync_gmail_evidence` report a
+failure, and retained versions stay available for the next ingest run. The model
+does not need shell or Docker access for either MCP server.
 
 Search captures with Pasta's `assistant` source filter; captured records carry
 `origin:telegram` and `original-capture` tags. Resolve `vault-assistant-<id>`
@@ -73,11 +77,5 @@ cockpit and outl remain later milestones from spec #5.
 
 ## NAS files source (MarkItDown)
 
-`kb sync files` reads Originals under approved JD ID folders in the read-only
-`/vault` mount and stores their Extracted text. The image installs MarkItDown
-into `/opt/markitdown` and links it as `/usr/local/bin/markitdown`. To install it
-by hand on a host instead, run `pip install 'markitdown[pdf,docx,xlsx,pptx]'`
-(plain `pip install markitdown` has no PDF or Office converters) and set
-`[files] markitdown` to the command's path. Check it once with
-`markitdown <file.docx>` before relying on the source. OCR and Docling are not
-part of this source; scans and images are listed as not indexed.
+`kb sync files` and MarkItDown moved to the ingest container; see
+`deploy/synology/ingest/README.md`.

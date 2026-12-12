@@ -1,0 +1,8 @@
+# Optional overlay: ingest writes durable Gmail originals, separate from /kb projections.
+# The assistant reads the same directory read-only (hermes/gmail-evidence.compose.yaml).
+services:
+  ingest:
+    environment:
+      PASTA_GMAIL_EVIDENCE_DIR: /evidence/gmail
+    volumes:
+      - ${PASTA_GMAIL_EVIDENCE:?Set a dedicated local NAS originals directory}:/evidence/gmail
