@@ -3,7 +3,8 @@
 //!
 //! The NAS tree is only read. Each file becomes one record under its
 //! NAS-relative path. A manifest in the sync state remembers each Original's
-//! checksum, so a rerun extracts only what changed. An Original that is gone
+//! size, modified time and checksum. A rerun reads only the Originals whose
+//! size or time changed, and extracts only those whose checksum changed. An Original that is gone
 //! gets a `removed` record under the same ID; its earlier versions stay in the
 //! record history.
 
@@ -32,6 +33,9 @@ const SUPPORTED: [&str; 6] = ["pdf", "docx", "xlsx", "pptx", "txt", "md"];
 /// The first eight bytes of an OLE compound file. Office documents that are
 /// password-protected are stored in this container, not as a zip package.
 const OLE_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+
+/// The content of an Original that is listed as `encrypted`.
+const ENCRYPTED_NOTE: &str = "Not indexed: encrypted or password-protected";
 
 /// Turns one Original into Markdown.
 pub trait Converter: Send + Sync {
@@ -167,10 +171,13 @@ impl Status {
 }
 
 /// What the manifest keeps for an Original that was present at the last fetch.
+/// `size` is `None` in a manifest written before it was kept; such an entry is
+/// checked by hashing, never by size and time alone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct ManifestEntry {
     jd_id: String,
     sha256: String,
+    size: Option<u64>,
     modified: DateTime<Utc>,
     status: Status,
 }
@@ -277,8 +284,10 @@ impl FilesFetcher {
     }
 
     /// The manifest entry for one Original, and its record when it is new or
-    /// changed. An Original whose checksum matches the last fetch produces no
-    /// record and is not converted.
+    /// changed. An Original whose size and modified time match the last fetch
+    /// is not read at all. One whose size or time changed is hashed, and its
+    /// checksum decides whether it is new: a checksum that still matches
+    /// produces no record and no conversion.
     fn observe(
         &self,
         path: &Path,
@@ -286,22 +295,38 @@ impl FilesFetcher {
         previous: Option<&ManifestEntry>,
     ) -> Result<(ManifestEntry, Option<Record>)> {
         let metadata = fs::metadata(path)?;
+        let size = metadata.len();
         let modified = metadata
             .modified()
             .map_or_else(|_| Utc::now(), DateTime::<Utc>::from);
+        if let Some(prev) = previous {
+            if prev.jd_id == jd_id && prev.size == Some(size) && prev.modified == modified {
+                return Ok((prev.clone(), None));
+            }
+        }
+
         let sha256 = sha256_hex(path)?;
         if let Some(prev) = previous {
             if prev.sha256 == sha256 && prev.jd_id == jd_id {
-                return Ok((prev.clone(), None));
+                // Touched but the same bytes: remember the new size and time.
+                let entry = ManifestEntry {
+                    jd_id: prev.jd_id.clone(),
+                    sha256,
+                    size: Some(size),
+                    modified,
+                    status: prev.status,
+                };
+                return Ok((entry, None));
             }
         }
 
         let rel = relative_name(&self.root, path);
         let extension = extension_of(path);
-        let (status, content) = self.extract(path, metadata.len(), &extension)?;
+        let (status, content) = self.extract(path, size, &extension)?;
         let entry = ManifestEntry {
             jd_id: jd_id.to_string(),
             sha256,
+            size: Some(size),
             modified,
             status,
         };
@@ -345,15 +370,16 @@ impl FilesFetcher {
                 format!("Not indexed: unsupported, larger than the {max}-byte limit"),
             ));
         }
-        if is_encrypted(path, extension)? {
-            return Ok((
-                Status::Encrypted,
-                "Not indexed: encrypted or password-protected".to_string(),
-            ));
+        if matches!(extension, "docx" | "xlsx" | "pptx") && is_ole_container(path)? {
+            return Ok((Status::Encrypted, ENCRYPTED_NOTE.to_string()));
         }
+        // A PDF with an `/Encrypt` entry may need only an owner password, which
+        // the converter can still read. Only a failed conversion makes it encrypted.
+        let may_need_password = extension == "pdf" && has_encrypt_entry(path)?;
         match self.converter.to_markdown(path) {
             Ok(markdown) => Ok((Status::Indexed, markdown)),
             Err(e) if e.is::<ConverterUnavailable>() => Err(e),
+            Err(_) if may_need_password => Ok((Status::Encrypted, ENCRYPTED_NOTE.to_string())),
             Err(e) => Ok((
                 Status::Failed,
                 format!("Not indexed: conversion failed: {e:#}"),
@@ -467,8 +493,16 @@ fn media_type(extension: &str) -> &'static str {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many files this thread has hashed. Tests read it to see whether a run read file contents.
+    static HASHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The SHA-256 of the file's bytes, read in chunks.
 fn sha256_hex(path: &Path) -> Result<String> {
+    #[cfg(test)]
+    HASHED.with(|n| n.set(n.get() + 1));
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0_u8; 64 * 1024];
@@ -482,22 +516,21 @@ fn sha256_hex(path: &Path) -> Result<String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-/// Whether the file is encrypted. A PDF counts when it has an `/Encrypt`
-/// entry. An Office file counts when it is an OLE container, which is how
-/// Office stores a password-protected document. This is a byte-level check,
-/// so an unencrypted PDF that mentions `/Encrypt` is listed as encrypted too.
-fn is_encrypted(path: &Path, extension: &str) -> Result<bool> {
-    match extension {
-        "pdf" => Ok(contains_bytes(path, b"/Encrypt")?),
-        "docx" | "xlsx" | "pptx" => {
-            let mut head = Vec::with_capacity(OLE_MAGIC.len());
-            File::open(path)?
-                .take(OLE_MAGIC.len() as u64)
-                .read_to_end(&mut head)?;
-            Ok(head == OLE_MAGIC)
-        }
-        _ => Ok(false),
-    }
+/// Whether an Office file is an OLE container, which is how Office stores a
+/// password-protected document.
+fn is_ole_container(path: &Path) -> Result<bool> {
+    let mut head = Vec::with_capacity(OLE_MAGIC.len());
+    File::open(path)?
+        .take(OLE_MAGIC.len() as u64)
+        .read_to_end(&mut head)?;
+    Ok(head == OLE_MAGIC)
+}
+
+/// Whether a PDF has an `/Encrypt` entry. This is a byte-level check, so an
+/// unencrypted PDF that mentions `/Encrypt` also has one. It says only that the
+/// conversion may need a password; the conversion decides.
+fn has_encrypt_entry(path: &Path) -> Result<bool> {
+    Ok(contains_bytes(path, b"/Encrypt")?)
 }
 
 /// Whether `needle` occurs in the file. The file is read in chunks, and each
@@ -528,7 +561,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     /// A converter that records each file name it is asked to convert. Names
-    /// starting with `broken` fail, as a real converter might.
+    /// starting with `broken` fail, as a real converter might. Names starting
+    /// with `secret` fail too, standing for a PDF that needs its open password.
     #[derive(Clone, Default)]
     struct FakeConverter {
         calls: Arc<Mutex<Vec<String>>>,
@@ -546,7 +580,7 @@ mod tests {
         fn to_markdown(&self, path: &Path) -> Result<String> {
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
             self.calls.lock().unwrap().push(name.clone());
-            if name.starts_with("broken") {
+            if name.starts_with("broken") || name.starts_with("secret") {
                 bail!("fake converter refused {name}");
             }
             Ok(format!("# Converted {name}\n\nextracted body"))
@@ -671,7 +705,7 @@ mod tests {
             .starts_with("Not indexed: encrypted"));
         assert_eq!(
             converter.converted(),
-            ["broken.docx", "deep.md", "old.md", "report.txt"]
+            ["broken.docx", "deep.md", "old.md", "report.txt", "secret.pdf"]
         );
     }
 
@@ -983,9 +1017,171 @@ mod tests {
         let mut bytes = vec![b' '; 200_000];
         bytes.extend_from_slice(b"/Encrypt 4 0 R");
         fs::write(&file, &bytes).unwrap();
-        assert!(is_encrypted(&file, "pdf").unwrap());
+        assert!(has_encrypt_entry(&file).unwrap());
 
         fs::write(&file, b"%PDF-1.4 plain").unwrap();
-        assert!(!is_encrypted(&file, "pdf").unwrap());
+        assert!(!has_encrypt_entry(&file).unwrap());
+    }
+
+    const NOTES: &str = "41-49 Work/41 Training/41.13 Notes";
+
+    /// The number of files this thread has hashed since `before`.
+    fn hashed_since(before: usize) -> usize {
+        HASHED.with(std::cell::Cell::get) - before
+    }
+
+    fn hashed_so_far() -> usize {
+        HASHED.with(std::cell::Cell::get)
+    }
+
+    #[test]
+    fn unchanged_rerun_hashes_and_converts_nothing() {
+        let tree = nas_tree();
+        let converter = FakeConverter::default();
+        let db = tempfile::tempdir().unwrap();
+        let state = state(db.path());
+        let fetch = fetcher(tree.path(), &converter, None);
+        fetch.read_records(&state).unwrap();
+        let (hashed, converted) = (hashed_so_far(), converter.converted().len());
+
+        let records = fetch.read_records(&state).unwrap();
+
+        assert!(records.is_empty());
+        assert_eq!(hashed_since(hashed), 0);
+        assert_eq!(converter.converted().len(), converted);
+    }
+
+    /// The order an owner's scans and edits happen in, one rescan after each.
+    #[test]
+    fn rescans_follow_the_tree_in_the_order_an_owner_edits_it() {
+        let tree = nas_tree();
+        let converter = FakeConverter::default();
+        let db = tempfile::tempdir().unwrap();
+        let state = state(db.path());
+        let fetch = fetcher(tree.path(), &converter, None);
+        let report = tree.path().join(NOTES).join("report.txt");
+
+        // The first sync reads all seven Originals.
+        assert_eq!(fetch.read_records(&state).unwrap().len(), 7);
+
+        // A touch with the same content: hashed once, no record, no conversion.
+        let converted = converter.converted().len();
+        let file = fs::OpenOptions::new().write(true).open(&report).unwrap();
+        file.set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000))
+            .unwrap();
+        let hashed = hashed_so_far();
+        assert!(fetch.read_records(&state).unwrap().is_empty());
+        assert_eq!(hashed_since(hashed), 1);
+        assert_eq!(converter.converted().len(), converted);
+
+        // The new modified time was remembered, so the next rescan hashes nothing.
+        let hashed = hashed_so_far();
+        assert!(fetch.read_records(&state).unwrap().is_empty());
+        assert_eq!(hashed_since(hashed), 0);
+
+        // An edit: one record, indexed again.
+        fs::write(&report, b"revised plan").unwrap();
+        let records = fetch.read_records(&state).unwrap();
+        assert_eq!(records.len(), 1);
+        assert!(records[0].title.ends_with("report.txt"));
+        assert_eq!(status_of(&records[0]), "indexed");
+
+        // A deletion: one removed record under the same ID.
+        fs::remove_file(tree.path().join(NOTES).join("old.md")).unwrap();
+        let records = fetch.read_records(&state).unwrap();
+        assert_eq!(records.len(), 1);
+        assert!(records[0].title.ends_with("old.md"));
+        assert_eq!(status_of(&records[0]), "removed");
+
+        // After both, a rescan is empty again.
+        assert!(fetch.read_records(&state).unwrap().is_empty());
+    }
+
+    #[test]
+    fn owner_password_pdf_is_indexed_when_conversion_succeeds() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "jdex-registry.json", REGISTRY.as_bytes());
+        write(
+            dir.path(),
+            &format!("{NOTES}/owner.pdf"),
+            b"%PDF-1.7 trailer << /Encrypt 5 0 R /P -44 >>",
+        );
+        let converter = FakeConverter::default();
+        let db = tempfile::tempdir().unwrap();
+
+        let records = fetcher(dir.path(), &converter, None)
+            .read_records(&state(db.path()))
+            .unwrap();
+
+        let owner = by_title(&records, "owner.pdf");
+        assert_eq!(status_of(owner), "indexed");
+        assert!(owner.content.contains("# Converted owner.pdf"));
+        assert_eq!(converter.converted(), ["owner.pdf"]);
+    }
+
+    /// A PDF is `encrypted` only when it has an `/Encrypt` entry and the
+    /// conversion fails. A plain PDF whose conversion fails stays `failed`.
+    #[test]
+    fn pdf_status_follows_the_conversion_when_it_has_an_encrypt_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "jdex-registry.json", REGISTRY.as_bytes());
+        let encrypt = b"%PDF-1.7 trailer << /Encrypt 5 0 R >>";
+        let plain = b"%PDF-1.4 plain";
+        write(dir.path(), &format!("{NOTES}/owner.pdf"), encrypt);
+        write(dir.path(), &format!("{NOTES}/secret-user.pdf"), encrypt);
+        write(dir.path(), &format!("{NOTES}/plain.pdf"), plain);
+        write(dir.path(), &format!("{NOTES}/broken-plain.pdf"), plain);
+        let converter = FakeConverter::default();
+        let db = tempfile::tempdir().unwrap();
+
+        let records = fetcher(dir.path(), &converter, None)
+            .read_records(&state(db.path()))
+            .unwrap();
+
+        assert_eq!(status_of(by_title(&records, "owner.pdf")), "indexed");
+        assert_eq!(status_of(by_title(&records, "plain.pdf")), "indexed");
+        assert_eq!(status_of(by_title(&records, "secret-user.pdf")), "encrypted");
+        assert_eq!(status_of(by_title(&records, "broken-plain.pdf")), "failed");
+    }
+
+    /// A manifest saved before entries carried a size still loads. Its Originals
+    /// are unchanged, so nothing is converted, and the manifest is rewritten with sizes.
+    #[test]
+    fn manifest_written_before_the_size_field_still_loads() {
+        let tree = nas_tree();
+        let converter = FakeConverter::default();
+        let db = tempfile::tempdir().unwrap();
+        let state = state(db.path());
+        state
+            .set_meta(
+                MANIFEST_KEY,
+                include_str!("../fixtures/files-manifest-before-size.json"),
+            )
+            .unwrap();
+        let fetch = fetcher(tree.path(), &converter, None);
+
+        assert!(fetch.read_records(&state).unwrap().is_empty());
+        assert!(converter.converted().is_empty());
+        assert!(state.meta(MANIFEST_KEY).unwrap().contains("\"size\""));
+
+        fs::remove_file(tree.path().join(NOTES).join("old.md")).unwrap();
+        let records = fetch.read_records(&state).unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(status_of(&records[0]), "removed");
+    }
+
+    #[test]
+    fn empty_manifest_is_read_again() {
+        let tree = nas_tree();
+        let converter = FakeConverter::default();
+        let db = tempfile::tempdir().unwrap();
+        let state = state(db.path());
+        state.set_meta(MANIFEST_KEY, "").unwrap();
+
+        let records = fetcher(tree.path(), &converter, None)
+            .read_records(&state)
+            .unwrap();
+
+        assert_eq!(records.len(), 7);
     }
 }
