@@ -4,7 +4,7 @@ Pasta had grown to 13 Rust crates and about 34,000 lines. The same data was kept
 
 Haiku's summary, names and search words replace the hand-written extraction, the embeddings and the graph database. Full-text search over them is enough at this size, because the client asking is itself a model that can try other words.
 
-The graph lives in Markdown: each item becomes a note in one folder of the vault, linked by the names Haiku finds. Obsidian draws it, and MCP answers graph questions from the same links in SQLite. No graph database is needed.
+The graph lives in Markdown: each item becomes a note in one folder of the vault, linked by the names Haiku finds. Obsidian draws it, and MCP answers graph questions from the same links in SQLite. No graph database is needed. Names with several items also get a page, rewritten from its items each time instead of patched, so mistakes don't build up.
 
 ## Considered Options
 
@@ -14,7 +14,7 @@ The graph lives in Markdown: each item becomes a note in one folder of the vault
 
 ## Consequences
 
-- ADR 0001 still holds: files stay under their JD ID folders and Pasta never moves them. Proposing JD IDs, Gmail labels and the maintained wiki pages are gone.
+- ADR 0001 still holds: files stay under their JD ID folders and Pasta never moves them. Proposing JD IDs, Gmail labels and the wiki's patch protocol are gone.
 - ADR 0002 still holds for the originals. The migration scripts are gone; use the last Rust version in the git history if the migration is not finished.
 - Old `~/.kb` data is not imported. The sources are read again.
 - New text is sent to the Anthropic API. The model sits behind the AI SDK, so a local one can replace it.

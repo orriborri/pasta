@@ -123,6 +123,12 @@ const SCHEMA = `
     closed_at TEXT
   );
   CREATE TABLE IF NOT EXISTS notes (item_id TEXT PRIMARY KEY, path TEXT NOT NULL, hash TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS pages (
+    name TEXT PRIMARY KEY,
+    signature TEXT NOT NULL,
+    content TEXT NOT NULL,
+    written_at TEXT NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 `;
 
@@ -144,6 +150,8 @@ export class Store {
     if (dataDir !== ':memory:') mkdirSync(dataDir, { recursive: true });
     this.db = new DatabaseSync(dataDir === ':memory:' ? dataDir : join(dataDir, 'pasta.sqlite'));
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
+    // SQLite's own lower() leaves letters such as Ä as they are.
+    this.db.function('fold', { deterministic: true }, (text) => String(text).toLowerCase());
     this.db.exec(SCHEMA);
   }
 
@@ -344,7 +352,7 @@ export class Store {
   linkedTo(name: string, limit: number): Item[] {
     return this.all<Item>(
       `SELECT * FROM items WHERE EXISTS
-         (SELECT 1 FROM json_each(items.links) WHERE lower(value) = lower(?))
+         (SELECT 1 FROM json_each(items.links) WHERE fold(value) = fold(?))
        ORDER BY created_at DESC LIMIT ?`,
       name,
       limit,
@@ -356,10 +364,54 @@ export class Store {
     return this.all(
       `SELECT other.value AS name, count(*) AS items
        FROM items, json_each(items.links) AS self, json_each(items.links) AS other
-       WHERE lower(self.value) = lower(?) AND other.value != self.value
+       WHERE fold(self.value) = fold(?) AND other.value != self.value
        GROUP BY other.value ORDER BY items DESC, name LIMIT ?`,
       name,
       limit,
+    );
+  }
+
+  /** Names with enough items whose page is missing or older than its items. */
+  outdatedPages(minItems: number, hours: number, limit: number, now = new Date()) {
+    return this.all<{ name: string; signature: string }>(
+      `SELECT found.name, found.signature FROM (
+         SELECT min(value) AS name, count(DISTINCT items.id) AS items,
+           count(DISTINCT items.id) || ':' || max(coalesce(read_at, fetched_at)) AS signature
+         FROM items, json_each(items.links) GROUP BY fold(value)
+       ) AS found LEFT JOIN pages ON pages.name = fold(found.name)
+       WHERE found.items >= ? AND (pages.name IS NULL
+         OR (pages.signature != found.signature AND pages.written_at < ?))
+       ORDER BY pages.written_at IS NOT NULL, found.items DESC LIMIT ?`,
+      minItems,
+      daysAgo(hours / 24, now).toISOString(),
+      limit,
+    );
+  }
+
+  savePage(name: string, signature: string, content: string, now = new Date()) {
+    this.run(
+      'INSERT OR REPLACE INTO pages (name, signature, content, written_at) VALUES (?, ?, ?, ?)',
+      name.toLowerCase(),
+      signature,
+      content,
+      now.toISOString(),
+    );
+  }
+
+  page(name: string): string | undefined {
+    const sql = 'SELECT content FROM pages WHERE name = ?';
+    return this.all<{ content: string }>(sql, name.toLowerCase())[0]?.content || undefined;
+  }
+
+  /** Whether the owner's files already have a Markdown note with this name. */
+  hasOwnNote(name: string): boolean {
+    const file = `/${name}.md`.toLowerCase();
+    return (
+      this.all(
+        `SELECT 1 FROM items WHERE source = 'files' AND substr(fold('/' || title), -length(?)) = ? LIMIT 1`,
+        file,
+        file,
+      ).length > 0
     );
   }
 
@@ -387,13 +439,13 @@ export class Store {
 
   noteNameTaken(name: string): boolean {
     const end = `/${name}`.toLowerCase();
-    return this.all('SELECT 1 FROM notes WHERE lower(substr(path, -length(?))) = ?', end, end).length > 0;
+    return this.all('SELECT 1 FROM notes WHERE fold(substr(path, -length(?))) = ?', end, end).length > 0;
   }
 
   /** Notes whose item was removed. */
   orphanNotes(): { item_id: string; path: string; hash: string }[] {
     return this.all(
-      `SELECT * FROM notes WHERE item_id NOT LIKE 'day-%' AND item_id NOT IN (SELECT id FROM items)`,
+      `SELECT * FROM notes WHERE item_id NOT LIKE 'day-%' AND item_id NOT LIKE 'page-%' AND item_id NOT IN (SELECT id FROM items)`,
     );
   }
 

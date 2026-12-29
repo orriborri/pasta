@@ -93,6 +93,24 @@ export class Reader {
     return text.trim();
   }
 
+  get language() {
+    return this.config.language;
+  }
+
+  async structured<T>(schema: z.ZodType<T>, prompt: string, system: string): Promise<T> {
+    try {
+      const { output } = await generateText({
+        ...this.options(),
+        instructions: system,
+        output: Output.object({ schema }),
+        prompt,
+      });
+      return output as T;
+    } catch (error) {
+      throw rootCause(error);
+    }
+  }
+
   async read(item: Item): Promise<Reading> {
     const list = this.store.openTodos().slice(0, 60).map((todo) => `- ${todo.title}`);
     const header = [

@@ -12,7 +12,11 @@ const FOLDERS: Record<string, string> = {
   slack: 'Slack', gmail: 'Gmail', linear: 'Linear', files: 'Files',
 };
 
-const digest = (text: string) => createHash('sha256').update(text).digest('hex');
+/** Everything from this heading on belongs to the owner and is kept when Pasta rewrites a note. */
+const MINE = '\n## My notes';
+
+const hash = (text: string) => createHash('sha256').update(text).digest('hex');
+const digest = (text: string) => hash(text.split(MINE)[0]!.trimEnd());
 
 /** A name that is safe as a file name on every system and as an Obsidian link. */
 export function noteName(text: string, max = 90): string {
@@ -28,8 +32,8 @@ export function noteName(text: string, max = 90): string {
 }
 
 /** Keeps links, tags, images and code in fetched text from becoming part of the vault. */
-const inert = (text: string) => text.replace(/[\\[\]#`<~%$]/g, '\\$&');
-const link = (name: string) => `[[${noteName(name)}]]`;
+export const inert = (text: string) => text.replace(/[\\[\]#`<~%$]/g, '\\$&');
+export const link = (name: string) => `[[${noteName(name)}]]`;
 
 export function renderItem(item: Item): string {
   const links: string[] = JSON.parse(item.links);
@@ -82,7 +86,8 @@ export class Notes {
     await this.open();
     const result = { written: 0, kept: 0 };
     for (const old of this.store.orphanNotes()) {
-      if (await this.untouched(old)) await unlink(join(this.dir, old.path));
+      const text = await this.untouched(old);
+      if (text !== undefined && !text.includes(MINE)) await unlink(join(this.dir, old.path));
       this.store.forgetNote(old.item_id);
     }
     for (const item of this.store.itemsWithoutNote()) {
@@ -116,26 +121,30 @@ export class Notes {
     const name = item.source === 'linear' ? title : `${date} ${title}`;
     // Obsidian finds notes by name alone, so a name is used only once in all folders.
     const taken = this.store.noteNameTaken(`${name}.md`);
-    return `${FOLDERS[item.source]}/${name}${taken ? ` ${digest(item.id).slice(0, 6)}` : ''}.md`;
+    return `${FOLDERS[item.source]}/${name}${taken ? ` ${hash(item.id).slice(0, 6)}` : ''}.md`;
   }
 
-  private async untouched(note: { path: string; hash: string }): Promise<boolean> {
+  /** The note as it is on disk, or nothing when Pasta's part was edited or the note was deleted. */
+  private async untouched(note: { path: string; hash: string }): Promise<string | undefined> {
     try {
-      return digest(await readFile(join(this.dir, note.path), 'utf8')) === note.hash;
+      const text = await readFile(join(this.dir, note.path), 'utf8');
+      return digest(text) === note.hash ? text : undefined;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
       throw error;
     }
   }
 
   /** Returns false when the owner has edited or deleted the note, which is then left as it is. */
-  private async save(id: string, newPath: () => string, content: string): Promise<boolean> {
+  async save(id: string, newPath: () => string, content: string): Promise<boolean> {
     const known = this.store.note(id);
-    if (known && !(await this.untouched(known))) return false;
+    const old = known && (await this.untouched(known));
+    if (known && old === undefined) return false;
     const path = known?.path ?? newPath();
     const full = join(this.dir, path);
     await mkdir(dirname(full), { recursive: true });
-    await writeFile(`${full}.tmp`, content);
+    const mine = old?.includes(MINE) ? `${MINE}${old.split(MINE).slice(1).join(MINE)}` : '';
+    await writeFile(`${full}.tmp`, content + mine);
     await rename(`${full}.tmp`, full);
     this.store.saveNote(id, path, digest(content));
     return true;

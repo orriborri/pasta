@@ -2,6 +2,7 @@ import type { LanguageModel } from 'ai';
 import type { Config } from './config.ts';
 import { HomeAssistant } from './homeassistant.ts';
 import { Notes } from './notes.ts';
+import { Pages } from './pages.ts';
 import { dayItems, savedOverview, writeOverview } from './overview.ts';
 import { localDate, Reader } from './reader.ts';
 import { Files } from './sources/files.ts';
@@ -122,7 +123,12 @@ export class Pasta {
     if (this.notes) {
       try {
         const { written, kept } = await this.notes.sync();
-        this.report('notes', true, `wrote ${written}, left ${kept} that you changed`);
+        const pages = await new Pages(this.store, this.reader, this.notes).sync();
+        this.report(
+          'notes',
+          !pages.error,
+          `wrote ${written}, left ${kept} that you changed, updated ${pages.written} pages${pages.error ? `; stopped: ${pages.error}` : ''}`,
+        );
       } catch (error) {
         this.report('notes', false, errorText(error));
       }

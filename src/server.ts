@@ -75,14 +75,14 @@ function mcpServer(pasta: Pasta) {
   server.registerTool(
     'related',
     {
-      description: `Follow the graph from a person, organisation, project or place: the items about it and the names it shares items with. Leave name empty to list the most connected names. ${UNTRUSTED}`,
+      description: `Follow the graph from a person, organisation, project or place: its up-to-date page, the items about it and the names it shares items with. Leave name empty to list the most connected names. ${UNTRUSTED}`,
       inputSchema: { name: z.string().max(100).optional(), limit: z.number().int().min(1).max(50).optional() },
       ...readOnly,
     },
     async ({ name, limit = 20 }) =>
       answer(
         name
-          ? { name, connected: store.neighbours(name, limit), items: store.linkedTo(name, limit).map(hit) }
+          ? { name, page: store.page(name) ?? null, connected: store.neighbours(name, limit), items: store.linkedTo(name, limit).map(hit) }
           : { names: store.names(limit) },
       ),
   );

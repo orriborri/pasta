@@ -1,10 +1,11 @@
 # Pasta
 
-A small personal second brain for one person, running on a NAS. It does four things:
+A small personal second brain for one person, running on a NAS. It does five things:
 
 - **Daily overview**: every morning, what is due, what needs an answer and what is new.
 - **To-do list**: to-dos found in your mail, chats and files show up in Home Assistant. Ticking them works from both sides.
 - **Graph**: every mail, chat, issue and file becomes a Markdown note in your Obsidian vault, linked to the people, projects and places it is about.
+- **Pages that stay up to date**: each person, project and place gets a page that is rewritten when something new comes in.
 - **Search**: ask Claude, or any other MCP client, about your own mail, chats, issues, commits and files.
 
 ```
@@ -55,6 +56,7 @@ Make a new, empty folder in your Obsidian vault and set `PASTA_NOTES` to it. Pas
 
 ```
 Pasta/
+  Pages/Bathroom renovation.md   how things stand now, with links to the sources
   Gmail/2026-12-29 Tiles arrive Monday.md
   Slack/  Linear/  Files/
   Days/Pasta 2026-12-29.md     the overview, linked to that day's notes
@@ -62,7 +64,11 @@ Pasta/
 
 Haiku picks the names, so a mail about the bathroom can link to `[[Viktor]]` and `[[Bathroom renovation]]`. If you have a note with that name, the link goes to it. If not, the name still shows up in Obsidian's graph (keep "Existing files only" off).
 
-A note you edit or delete is yours from then on: Pasta doesn't change or recreate it. Commits are listed in the day's note and get no notes of their own.
+A page appears once three items mention a name. It is rewritten from the newest 60 items when something new arrives, at most every three hours, and each statement links to the notes behind it. To add your own text, put it under a heading `## My notes` at the end: Pasta keeps that part.
+
+Pasta never changes documents you wrote yourself. If you already have a note called `Viktor` in `PASTA_FILES`, its page is called `Viktor (Pasta)`.
+
+A note you edit above that heading, or delete, is yours from then on: Pasta doesn't change or recreate it. Commits are listed in the day's note and get no notes of their own.
 
 ### Slack token
 
@@ -83,7 +89,7 @@ The connection is plain HTTP, so keep it on your home network or a VPN. Custom c
 ## Good to know
 
 - **What leaves your home:** the text of new mails, chats and documents goes to the Anthropic API, and so do PDFs and images. Check your employer's rules before you add a work Slack or mailbox.
-- **Costs:** Haiku reads each item once, and `DAILY_LIMIT` caps it. With many old files the first pass takes several days: messages go first, then files, newest first. What waits is already searchable by its own text or file name.
+- **Costs:** Haiku reads each item once, and `DAILY_LIMIT` caps it. Updating pages costs a little extra. With many old files the first pass takes several days: messages go first, then files, newest first. What waits is already searchable by its own text or file name.
 - **Gmail:** only the inbox, without the Promotions and Social categories. The names of attachments are kept, not their content.
 - **Slack:** conversations you are in, without bots. Replies are read together with the message they belong to, so a reply to an older thread is missed.
 - **Linear:** your open issues are in the overview, not copied to the to-do list.
@@ -110,6 +116,7 @@ node --env-file=.env src/main.ts check
 | `src/homeassistant.ts` | Keeps the two to-do lists the same |
 | `src/overview.ts` | The morning overview |
 | `src/notes.ts` | The Markdown notes and their links |
+| `src/pages.ts` | The pages that are kept up to date |
 | `src/server.ts` | The MCP tools |
 | `src/pasta.ts` | Ties it together and runs the schedule |
 
