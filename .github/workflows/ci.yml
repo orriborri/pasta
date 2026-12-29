@@ -1,53 +1,23 @@
 name: CI
-
 on:
   push:
     branches: [main]
   pull_request:
-
-env:
-  CARGO_TERM_COLOR: always
-
 jobs:
-  build-test:
+  test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
-      - name: Install system dependencies
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler pkg-config libssl-dev strace
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
         with:
-          components: clippy
-
-      - name: Cache cargo registry and build artifacts
-        uses: Swatinem/rust-cache@v2
-
-      - name: LLM wiki toolkit tests
-        run: python3 -m unittest discover -s llm-wiki/tests -p 'test_*.py' -v
-
-      - name: cargo fmt --all -- --check
-        run: cargo fmt --all -- --check
-
-      - name: cargo build --workspace
-        run: cargo build --workspace
-
-      - name: cargo clippy --workspace --all-targets -- -D warnings
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
-      # CODING_STANDARDS.md: tests stay off real data. Run the suite with HOME
-      # pointed at an empty directory (cargo and rustup keep their real homes,
-      # so the cache still works) and fail if any test touches the places
-      # Pasta keeps the user's config or data.
-      - name: cargo test --workspace (off real data)
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run types
+      - run: npm test
+      - run: docker build -t pasta .
+      - name: The container starts and answers
         run: |
-          export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
-          cargo test --workspace --no-run
-          test_home="$(mktemp -d)"
-          HOME="$test_home" strace -f -qq -e trace=%file -o "$RUNNER_TEMP/test-files.strace" cargo test --workspace
-          if grep -E "\"$test_home/(\.pasta|\.kb|\.kiro|\.config/openai|Obsidian)(/|\")" "$RUNNER_TEMP/test-files.strace"; then
-            echo "::error::A test touched the user's Pasta config or data under \$HOME (see CODING_STANDARDS.md)"
-            exit 1
-          fi
+          docker run -d --name pasta -e PASTA_TOKEN=only-for-this-ci-run -p 3030:3030 pasta
+          for i in $(seq 20); do curl -sf localhost:3030/health && exit 0; sleep 1; done
+          docker logs pasta; exit 1

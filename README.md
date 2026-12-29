@@ -1,0 +1,99 @@
+# Pasta
+
+A small personal second brain for one person, running on a NAS. It does three things:
+
+- **Daily overview**: every morning, what is due, what needs an answer and what is new.
+- **To-do list**: to-dos found in your mail, chats and files show up in Home Assistant. Ticking them works from both sides.
+- **Search**: ask Claude, or any other MCP client, about your own mail, chats, issues, commits and files.
+
+```
+Slack  Gmail  Linear  Git  NAS files
+              │ every 30 minutes, read-only
+              ▼
+      one SQLite file ◄── Haiku reads each new item once:
+              │            summary, search words, to-dos
+     ┌────────┴─────────┐
+     ▼                  ▼
+Home Assistant     Claude (MCP)
+to-dos, overview   search, overview, to-dos
+```
+
+One container, one database file, no build step.
+
+## Set up
+
+1. Copy the settings and fill in what you use. Start with one source and add more later.
+
+   ```sh
+   cp .env.example .env
+   ```
+
+2. In Home Assistant, add the **Local to-do** integration with a list called `Pasta`. Other list types can lack due dates.
+
+3. Check that every connection works:
+
+   ```sh
+   docker compose build
+   docker compose run --rm pasta node src/main.ts check
+   ```
+
+   Each line says `OK`, `NO` with the reason, or `-` when it is off.
+
+4. Start it:
+
+   ```sh
+   docker compose up -d
+   docker compose logs -f
+   ```
+
+The data folder must be writable for `PASTA_UID`:`PASTA_GID`. The first overview is written right after the first sync if it is already past `OVERVIEW_TIME`.
+
+### Slack token
+
+Create an app at <https://api.slack.com/apps>, add these **user token scopes**, and install it to your workspace:
+`channels:read`, `channels:history`, `groups:read`, `groups:history`, `im:read`, `im:history`, `mpim:read`, `mpim:history`, `users:read`.
+A workspace can require an admin to approve the app.
+
+### Connect Claude
+
+The address is `http://<nas>:3030/mcp`, with the header `Authorization: Bearer <PASTA_TOKEN>`. In Claude Code:
+
+```sh
+claude mcp add --transport http pasta http://<nas>:3030/mcp --header "Authorization: Bearer <PASTA_TOKEN>"
+```
+
+The connection is plain HTTP, so keep it on your home network or a VPN. Custom connectors on claude.ai connect from Anthropic's servers and can't reach an address that is only on your home network.
+
+## Good to know
+
+- **What leaves your home:** the text of new mails, chats and documents goes to the Anthropic API, and so do PDFs and images. Check your employer's rules before you add a work Slack or mailbox.
+- **Costs:** Haiku reads each item once, and `DAILY_LIMIT` caps it. With many old files the first pass takes several days: messages go first, then files, newest first. What waits is already searchable by its own text or file name.
+- **Gmail:** only the inbox, without the Promotions and Social categories. The names of attachments are kept, not their content.
+- **Slack:** conversations you are in, without bots. Replies are read together with the message they belong to, so a reply to an older thread is missed.
+- **Linear:** your open issues are in the overview, not copied to the to-do list.
+- **Files:** text, Word, Excel, PowerPoint, PDF and images. Anything else is found by name.
+- **To-dos** are only created from items newer than 14 days. One you delete in Home Assistant doesn't come back.
+- **Backup:** stop the container and copy the data folder. It can also be rebuilt from the sources, apart from to-dos.
+
+## Develop
+
+Needs Node 22.18 or newer, which runs TypeScript directly.
+
+```sh
+npm install
+npm test
+npm run types
+node --env-file=.env src/main.ts check
+```
+
+| File | What it does |
+|---|---|
+| `src/sources/` | One file per source. Each returns items and a cursor |
+| `src/store.ts` | The SQLite file: items, search and to-dos |
+| `src/reader.ts` | What Haiku is asked, and what happens when it fails |
+| `src/homeassistant.ts` | Keeps the two to-do lists the same |
+| `src/overview.ts` | The morning overview |
+| `src/server.ts` | The MCP tools |
+| `src/pasta.ts` | Ties it together and runs the schedule |
+
+Up to December 2026 Pasta was a Rust workspace. [ADR 0003](docs/adr/0003-one-small-service.md) explains the change; the old code is in the git history.

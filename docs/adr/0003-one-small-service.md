@@ -1,0 +1,18 @@
+# Pasta is one small TypeScript service with one SQLite file
+
+Pasta had grown to 13 Rust crates and about 34,000 lines. The same data was kept in Parquet, LanceDB, Tantivy, a graph database and SQLite, and Slack and Linear depended on helper programs that were not in the repository. It could not be set up from a clone. It is now one TypeScript process that fetches, lets Haiku read each new item once, stores everything in one SQLite file, and serves MCP.
+
+Haiku's summary and search words replace the hand-written extraction, the embeddings and the graph. Full-text search over them is enough at this size, because the client asking is itself a model that can try other words.
+
+## Considered Options
+
+- **Trim the Rust code**: rejected because little would have remained after the pipeline, the search stack and the Slack and Linear fetchers were replaced.
+- **Rust fetchers with a TypeScript agent**: rejected because two languages and two builds bring back the complexity.
+- **Keep embeddings**: left out until full-text search is shown to miss things.
+
+## Consequences
+
+- ADR 0001 still holds: files stay under their JD ID folders and Pasta never moves them. Proposing JD IDs, Gmail labels and the generated wiki are gone.
+- ADR 0002 still holds for the originals. The migration scripts are gone; use the last Rust version in the git history if the migration is not finished.
+- Old `~/.kb` data is not imported. The sources are read again.
+- New text is sent to the Anthropic API. The model sits behind the AI SDK, so a local one can replace it.

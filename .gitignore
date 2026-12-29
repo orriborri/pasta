@@ -1,36 +1,8 @@
-/target
-
-# Machine-local: points worktree builds at a shared target-dir (absolute path)
-/.cargo/config.toml
-
-# Runtime state and generated output
-/logs
-/.feeds
-*.log
-
-# Nix / direnv
-/.direnv
-/.envrc
-
-# Stray literal-tilde dir created when a `~` path isn't expanded
-/~
-# Ralph execution state
-.ralph/
-
-# Python test/runtime caches
-__pycache__/
-*.pyc
-
-# Local credentials and durable runtime databases
+node_modules/
 .env
 .env.*
 !.env.example
-*.sqlite
-*.sqlite-journal
-*.sqlite-wal
-*.sqlite-shm
-
-# Cargo cache created when CARGO_HOME points into the repo
-/.cargo/registry/
-/.cargo/.global-cache
-/.cargo/.package-cache*
+/data/*
+!/data/.gitkeep
+*.sqlite*
+*.log
