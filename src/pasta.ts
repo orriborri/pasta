@@ -1,7 +1,8 @@
 import type { LanguageModel } from 'ai';
 import type { Config } from './config.ts';
 import { HomeAssistant } from './homeassistant.ts';
-import { savedOverview, writeOverview } from './overview.ts';
+import { Notes } from './notes.ts';
+import { dayItems, savedOverview, writeOverview } from './overview.ts';
 import { localDate, Reader } from './reader.ts';
 import { Files } from './sources/files.ts';
 import { Git } from './sources/git.ts';
@@ -30,6 +31,7 @@ export class Pasta {
   readonly store: Store;
   readonly reader: Reader;
   readonly home: HomeAssistant;
+  readonly notes: Notes | undefined;
   readonly sources: Partial<Record<SourceName, Source>> = {};
   private stopped = false;
 
@@ -38,6 +40,7 @@ export class Pasta {
     this.store = store;
     this.reader = new Reader(config, store, model);
     this.home = new HomeAssistant(config, store);
+    this.notes = config.notesDir ? new Notes(config.notesDir, store) : undefined;
     const cursor = (name: SourceName) => store.getMeta(`cursor:${name}`);
     if (config.slackToken) {
       const slack = new Slack(config.slackToken, config.lookbackDays);
@@ -82,7 +85,7 @@ export class Pasta {
   }
 
   status(): Record<string, StepStatus> {
-    const steps = [...Object.keys(this.sources), 'haiku', 'home-assistant', 'overview'];
+    const steps = [...Object.keys(this.sources), 'haiku', 'notes', 'home-assistant', 'overview'];
     return Object.fromEntries(
       steps.flatMap((step) => {
         const saved = this.store.getMeta(`status:${step}`);
@@ -116,6 +119,14 @@ export class Pasta {
         `read ${read}, failed ${failed}, waiting ${waiting}${error ? `; stopped: ${error}` : ''}`,
       );
     }
+    if (this.notes) {
+      try {
+        const { written, kept } = await this.notes.sync();
+        this.report('notes', true, `wrote ${written}, left ${kept} that you changed`);
+      } catch (error) {
+        this.report('notes', false, errorText(error));
+      }
+    }
     await this.syncTodos();
   }
 
@@ -134,6 +145,12 @@ export class Pasta {
     const time = now.toLocaleTimeString('sv-SE').slice(0, 5);
     if (time < this.config.overviewTime || savedOverview(this.store)?.date === localDate(now)) return;
     const { text, error } = await writeOverview(this.config, this.store, this.reader);
+    try {
+      const { items, commits } = dayItems(this.store, now);
+      await this.notes?.day(localDate(now), text, items, commits);
+    } catch (failure) {
+      this.report('notes', false, errorText(failure));
+    }
     try {
       await this.home.notify('Pasta', text);
       this.report('overview', !error, error ? `sent without Haiku: ${error}` : 'ready');
@@ -191,6 +208,10 @@ export class Pasta {
     await line('haiku', 'ANTHROPIC_API_KEY', this.reader.ready, async () => {
       await this.reader.write('Say OK.', 'Answer with one word.');
       return this.config.model;
+    });
+    await line('notes', 'NOTES_DIR', Boolean(this.notes), async () => {
+      await this.notes!.open();
+      return this.config.notesDir;
     });
     await line('home assistant', 'HA_URL and HA_TOKEN', this.home.ready, async () => {
       return `${this.config.haTodo} has ${(await this.home.items()).length} items`;

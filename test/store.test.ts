@@ -9,7 +9,7 @@ test('an unchanged item is saved once, a changed one is read again', () => {
   const store = new Store(':memory:');
   assert.equal(save(store, item()), 1);
   assert.equal(save(store, item()), 0);
-  store.saveReading(store.unread(1)[0]!, { summary: 'Pay it', keywords: [], todos: [] });
+  store.saveReading(store.unread(1)[0]!, { summary: 'Pay it', keywords: [], links: [], todos: [] });
   assert.equal(store.unread(10).length, 0);
   assert.equal(save(store, item({ version: '2', body: 'Now 90 euros' })), 1);
   assert.equal(store.unread(10).length, 1);
@@ -17,7 +17,7 @@ test('an unchanged item is saved once, a changed one is read again', () => {
 
 test('reading a changed item again does not offer its to-dos twice', () => {
   const store = new Store(':memory:');
-  const reading = { summary: '', keywords: [], todos: [{ title: 'Pay the dentist', due: '2030-01-04' }] };
+  const reading = { summary: '', keywords: [], links: [], todos: [{ title: 'Pay the dentist', due: '2030-01-04' }] };
   save(store, item());
   store.saveReading(store.unread(1)[0]!, reading);
   save(store, item({ version: '2' }));
@@ -28,7 +28,7 @@ test('reading a changed item again does not offer its to-dos twice', () => {
 test('old items give no to-dos', () => {
   const store = new Store(':memory:');
   save(store, item({ createdAt: daysAgo(30) }));
-  store.saveReading(store.unread(1)[0]!, { summary: '', keywords: [], todos: [{ title: 'Pay', due: null }] });
+  store.saveReading(store.unread(1)[0]!, { summary: '', keywords: [], links: [], todos: [{ title: 'Pay', due: null }] });
   assert.equal(store.openTodos().length, 0);
 });
 
@@ -39,7 +39,7 @@ test('search finds words, word beginnings, Finnish letters and Haiku keywords', 
     item({ id: 'a', title: 'Kylpyhuoneen remontti', body: 'Laatat saapuvat maanantaina' }),
     item({ id: 'b', title: 'Lunch', body: 'Pizza?' }),
   );
-  store.saveReading(store.getItem('a')!, { summary: '', keywords: ['bathroom'], todos: [] });
+  store.saveReading(store.getItem('a')!, { summary: '', keywords: ['bathroom'], links: [], todos: [] });
   for (const query of ['remontti', 'kylpyhuone', 'BATHROOM', 'laatat pizza']) {
     assert.ok(store.search(query).some((hit) => hit.id === 'a'), query);
   }

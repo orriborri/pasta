@@ -1,6 +1,7 @@
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { extname, join, relative, sep } from 'node:path';
 import { unzipSync } from 'fflate';
+import { NOTES_MARKER } from '../notes.ts';
 import type { FetchResult, NewItem } from '../store.ts';
 import { errorText } from './http.ts';
 
@@ -40,6 +41,7 @@ export class Files {
       warnings.push(errorText(error));
       return [];
     }
+    if (entries.some((entry) => entry.name === NOTES_MARKER)) return [];
     const paths: string[] = [];
     for (const entry of entries) {
       // Hidden files, Synology's @eaDir and #recycle, and Office lock files.

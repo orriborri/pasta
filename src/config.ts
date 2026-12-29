@@ -29,6 +29,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     gmailPassword: text('GMAIL_APP_PASSWORD').replaceAll(' ', ''),
     filesDir: text('FILES_DIR'),
     reposDir: text('REPOS_DIR'),
+    notesDir: text('NOTES_DIR'),
     haUrl: text('HA_URL').replace(/\/+$/, ''),
     haToken: text('HA_TOKEN'),
     haTodo: text('HA_TODO', 'todo.pasta'),

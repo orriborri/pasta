@@ -44,7 +44,7 @@ test('an MCP client can search, read and manage to-dos', async (t) => {
     return result.isError ? { error: result.content[0]!.text } : JSON.parse(result.content[0]!.text);
   };
   assert.deepEqual((await client.listTools()).tools.map((tool) => tool.name).sort(), [
-    'add_todo', 'daily_overview', 'finish_todo', 'get_item', 'list_todos', 'search', 'status',
+    'add_todo', 'daily_overview', 'finish_todo', 'get_item', 'list_todos', 'related', 'search', 'status',
   ]);
   const [hit] = await call('search', { query: 'dentist', days: 7 });
   assert.equal(hit.id, 'gmail-1');

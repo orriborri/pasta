@@ -10,12 +10,15 @@ services:
       PORT: "3030"
       FILES_DIR: ${PASTA_FILES:+/files}
       REPOS_DIR: ${PASTA_REPOS:+/repos}
+      NOTES_DIR: ${PASTA_NOTES:+/notes}
     ports:
       - "${PASTA_PORT:-3030}:3030"
     volumes:
       - ${PASTA_DATA:-./data}:/data
       - ${PASTA_FILES:-./empty}:/files:ro
       - ${PASTA_REPOS:-./empty}:/repos:ro
+      # The only folder outside its data that Pasta writes to.
+      - ${PASTA_NOTES:-./empty}:/notes
     security_opt:
       - no-new-privileges:true
     cap_drop:

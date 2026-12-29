@@ -1,7 +1,7 @@
 # Coding standards
 
 - **Keep it small.** One process, one database file. A new dependency, store or service needs an ADR.
-- **Originals are read-only.** No source ever writes, moves, labels or marks anything as read.
+- **Originals are read-only.** No source ever writes, moves, labels or marks anything as read. Pasta writes only to its data folder and its own notes folder.
 - **One source never stops the others.** A failure is reported in `status` and tried again later.
 - **Cursors follow the data.** A cursor is saved in the same transaction as its items.
 - **A failed read is not an empty result.** A missing mount or an unknown to-do list must never look like "everything was deleted".

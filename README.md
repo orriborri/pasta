@@ -1,9 +1,10 @@
 # Pasta
 
-A small personal second brain for one person, running on a NAS. It does three things:
+A small personal second brain for one person, running on a NAS. It does four things:
 
 - **Daily overview**: every morning, what is due, what needs an answer and what is new.
 - **To-do list**: to-dos found in your mail, chats and files show up in Home Assistant. Ticking them works from both sides.
+- **Graph**: every mail, chat, issue and file becomes a Markdown note in your Obsidian vault, linked to the people, projects and places it is about.
 - **Search**: ask Claude, or any other MCP client, about your own mail, chats, issues, commits and files.
 
 ```
@@ -47,6 +48,21 @@ One container, one database file, no build step.
    ```
 
 The data folder must be writable for `PASTA_UID`:`PASTA_GID`. The first overview is written right after the first sync if it is already past `OVERVIEW_TIME`.
+
+### Notes and graph
+
+Make a new, empty folder in your Obsidian vault and set `PASTA_NOTES` to it. Pasta writes there and nowhere else:
+
+```
+Pasta/
+  Gmail/2026-12-29 Tiles arrive Monday.md
+  Slack/  Linear/  Files/
+  Days/Pasta 2026-12-29.md     the overview, linked to that day's notes
+```
+
+Haiku picks the names, so a mail about the bathroom can link to `[[Viktor]]` and `[[Bathroom renovation]]`. If you have a note with that name, the link goes to it. If not, the name still shows up in Obsidian's graph (keep "Existing files only" off).
+
+A note you edit or delete is yours from then on: Pasta doesn't change or recreate it. Commits are listed in the day's note and get no notes of their own.
 
 ### Slack token
 
@@ -93,6 +109,7 @@ node --env-file=.env src/main.ts check
 | `src/reader.ts` | What Haiku is asked, and what happens when it fails |
 | `src/homeassistant.ts` | Keeps the two to-do lists the same |
 | `src/overview.ts` | The morning overview |
+| `src/notes.ts` | The Markdown notes and their links |
 | `src/server.ts` | The MCP tools |
 | `src/pasta.ts` | Ties it together and runs the schedule |
 

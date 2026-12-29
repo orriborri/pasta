@@ -18,7 +18,7 @@ function setup(reply: Parameters<typeof fakeModel>[0], count = 1, changes = {}) 
 test('a reading gives a summary, search words and a checked to-do', async () => {
   const { store, reader } = setup(() => ({
     summary: 'The dentist wants 80 euros.',
-    keywords: ['hammaslääkäri'],
+    keywords: ['hammaslääkäri'], links: [],
     todos: [{ title: ' Pay\nthe dentist ', due: 'Friday' }, { title: ' ', due: null }],
   }));
   assert.deepEqual(await reader.readNew(), { read: 1, failed: 0 });
@@ -30,7 +30,7 @@ test('the open to-dos are in the prompt, so follow-ups are not added twice', asy
   let prompt = '';
   const { store, reader } = setup((text) => {
     prompt = text;
-    return { summary: '', keywords: [], todos: [] };
+    return { summary: '', keywords: [], links: [], todos: [] };
   });
   store.addTodo('Call the plumber', null);
   await reader.readNew();
@@ -38,7 +38,7 @@ test('the open to-dos are in the prompt, so follow-ups are not added twice', asy
 });
 
 test('the daily limit holds', async () => {
-  const { store, reader } = setup(() => ({ summary: 'x', keywords: [], todos: [] }), 5, { dailyLimit: 2 });
+  const { store, reader } = setup(() => ({ summary: 'x', keywords: [], links: [], todos: [] }), 5, { dailyLimit: 2 });
   assert.equal((await reader.readNew()).read, 2);
   assert.equal((await reader.readNew()).read, 0);
   assert.equal(store.unread(10).length, 3);

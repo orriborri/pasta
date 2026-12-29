@@ -94,5 +94,6 @@ function toItem(issue: Issue): NewItem {
     version: issue.updatedAt,
     read: false,
     open: true,
+    links: issue.project ? [issue.project.name] : [],
   };
 }

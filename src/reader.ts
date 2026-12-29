@@ -4,6 +4,7 @@ import { createAnthropic } from '@ai-sdk/anthropic';
 import { APICallError, generateText, NoObjectGeneratedError, Output, type LanguageModel } from 'ai';
 import { z } from 'zod';
 import type { Config } from './config.ts';
+import { noteName } from './notes.ts';
 import { errorText } from './sources/http.ts';
 import { MEDIA_TYPES } from './sources/files.ts';
 import { daysAgo, type Item, type Reading, type Store } from './store.ts';
@@ -15,6 +16,9 @@ const schema = z.object({
   keywords: z
     .array(z.string())
     .describe('Up to 12 search words: people, companies, topics, reference numbers. In the original language and in English.'),
+  links: z
+    .array(z.string())
+    .describe('Up to 8 names this is about: specific people (full name if known), organisations, projects and places. Empty for generic items.'),
   todos: z
     .array(
       z.object({
@@ -30,6 +34,8 @@ export const localDate = (date = new Date()) => date.toLocaleDateString('sv-SE')
 function instructions(config: Config) {
   return `You read one item at a time from ${config.owner}'s personal archive: a mail, some chat messages or a document.
 Write the summary and the to-dos in ${config.language}.
+
+The links join items into a graph. Use the exact spelling of a known name when it is the same person or thing. Leave out ${config.owner}, the app it came from, and general words.
 
 Add a to-do only when ${config.owner} personally has to do something that is still open: answer a direct question, pay, book, sign, send or decide. Not for newsletters, adverts, automatic notices, things other people will do, or things already handled in the text. When in doubt, add none. Never repeat a to-do that is already on the list.
 
@@ -92,6 +98,7 @@ export class Reader {
     const header = [
       `Today is ${localDate()}.`,
       `Already on the to-do list:\n${list.join('\n') || '(nothing)'}`,
+      `Known names: ${this.store.names(150).join('; ') || '(none)'}`,
       `Item from ${item.source}, dated ${localDate(new Date(item.created_at))}`,
       `Title: ${item.title}`,
       item.author && `From: ${item.author}`,
@@ -127,6 +134,7 @@ export class Reader {
     return {
       summary: output.summary.slice(0, 1500),
       keywords: output.keywords.slice(0, 20).map((word) => word.slice(0, 80)),
+      links: [...new Set(output.links.map((name) => noteName(name, 60)))].filter((name) => name !== 'Untitled').slice(0, 8),
       todos: output.todos.slice(0, 5).flatMap(({ title, due }) => {
         const clean = title.replace(/\s+/g, ' ').trim().slice(0, 200);
         return clean ? [{ title: clean, due: due && validDate(due) ? due : null }] : [];

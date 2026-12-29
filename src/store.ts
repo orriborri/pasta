@@ -22,6 +22,8 @@ export interface NewItem {
   filePath?: string;
   /** An open issue assigned to the owner. */
   open?: boolean;
+  /** Names it belongs to, for items Haiku doesn't read. */
+  links?: string[];
 }
 
 export interface FetchResult {
@@ -51,6 +53,8 @@ export interface Item {
   error: string | null;
   summary: string;
   keywords: string;
+  /** JSON list of the people, projects and places it is about. */
+  links: string;
 }
 
 export interface Todo {
@@ -70,6 +74,7 @@ export interface Todo {
 export interface Reading {
   summary: string;
   keywords: string[];
+  links: string[];
   todos: { title: string; due: string | null }[];
 }
 
@@ -98,6 +103,8 @@ const SCHEMA = `
     error TEXT,
     summary TEXT NOT NULL DEFAULT '',
     keywords TEXT NOT NULL DEFAULT '',
+    links TEXT NOT NULL DEFAULT '[]',
+    noted INTEGER NOT NULL DEFAULT 0,
     read_at TEXT
   );
   CREATE INDEX IF NOT EXISTS items_state ON items (state, created_at);
@@ -115,6 +122,7 @@ const SCHEMA = `
     created_at TEXT NOT NULL,
     closed_at TEXT
   );
+  CREATE TABLE IF NOT EXISTS notes (item_id TEXT PRIMARY KEY, path TEXT NOT NULL, hash TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 `;
 
@@ -195,12 +203,13 @@ export class Store {
     const open = item.open ? 1 : 0;
     if (known?.version === item.version && known.open === open) return false;
     this.run(
-      `INSERT INTO items (id, source, title, body, author, url, created_at, fetched_at, version, file_path, open, state)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO items (id, source, title, body, author, url, created_at, fetched_at, version, file_path, open, state, links)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (id) DO UPDATE SET title = excluded.title, body = excluded.body,
          author = excluded.author, url = excluded.url, created_at = excluded.created_at,
          fetched_at = excluded.fetched_at, version = excluded.version, file_path = excluded.file_path,
-         open = excluded.open, state = excluded.state, tries = 0, error = NULL, summary = '', keywords = ''`,
+         open = excluded.open, state = excluded.state, tries = 0, error = NULL, summary = '', keywords = '',
+         links = excluded.links, noted = 0`,
       item.id,
       item.source,
       item.title,
@@ -213,6 +222,7 @@ export class Store {
       item.filePath ?? null,
       open,
       item.read ? 'new' : 'raw',
+      JSON.stringify(item.links ?? []),
     );
     this.index(item.id);
     return true;
@@ -260,9 +270,10 @@ export class Store {
   saveReading(item: Item, reading: Reading, now = new Date()) {
     this.transaction(() => {
       this.run(
-        `UPDATE items SET state = 'read', summary = ?, keywords = ?, read_at = ?, error = NULL WHERE id = ?`,
+        `UPDATE items SET state = 'read', summary = ?, keywords = ?, links = ?, noted = 0, read_at = ?, error = NULL WHERE id = ?`,
         reading.summary,
         reading.keywords.join(', '),
+        JSON.stringify(reading.links),
         now.toISOString(),
         item.id,
       );
@@ -319,6 +330,71 @@ export class Store {
 
   openIssues(): Item[] {
     return this.all<Item>('SELECT * FROM items WHERE open = 1 ORDER BY created_at DESC');
+  }
+
+  /** Every name used so far, most used first. */
+  names(limit: number): string[] {
+    return this.all<{ value: string }>(
+      `SELECT value FROM items, json_each(items.links) GROUP BY value ORDER BY count(*) DESC, value LIMIT ?`,
+      limit,
+    ).map((row) => row.value);
+  }
+
+  /** Items linked to a name, newest first. */
+  linkedTo(name: string, limit: number): Item[] {
+    return this.all<Item>(
+      `SELECT * FROM items WHERE EXISTS
+         (SELECT 1 FROM json_each(items.links) WHERE lower(value) = lower(?))
+       ORDER BY created_at DESC LIMIT ?`,
+      name,
+      limit,
+    );
+  }
+
+  /** Names that share items with this one, and how many. */
+  neighbours(name: string, limit: number): { name: string; items: number }[] {
+    return this.all(
+      `SELECT other.value AS name, count(*) AS items
+       FROM items, json_each(items.links) AS self, json_each(items.links) AS other
+       WHERE lower(self.value) = lower(?) AND other.value != self.value
+       GROUP BY other.value ORDER BY items DESC, name LIMIT ?`,
+      name,
+      limit,
+    );
+  }
+
+  itemsWithoutNote(): Item[] {
+    return this.all<Item>(
+      `SELECT * FROM items WHERE noted = 0 AND (state = 'read' OR source = 'linear') ORDER BY created_at`,
+    );
+  }
+
+  setNoted(id: string) {
+    this.run('UPDATE items SET noted = 1 WHERE id = ?', id);
+  }
+
+  note(itemId: string): { path: string; hash: string } | undefined {
+    return this.all<{ path: string; hash: string }>('SELECT path, hash FROM notes WHERE item_id = ?', itemId)[0];
+  }
+
+  saveNote(itemId: string, path: string, hash: string) {
+    this.run('INSERT OR REPLACE INTO notes (item_id, path, hash) VALUES (?, ?, ?)', itemId, path, hash);
+  }
+
+  forgetNote(itemId: string) {
+    this.run('DELETE FROM notes WHERE item_id = ?', itemId);
+  }
+
+  noteNameTaken(name: string): boolean {
+    const end = `/${name}`.toLowerCase();
+    return this.all('SELECT 1 FROM notes WHERE lower(substr(path, -length(?))) = ?', end, end).length > 0;
+  }
+
+  /** Notes whose item was removed. */
+  orphanNotes(): { item_id: string; path: string; hash: string }[] {
+    return this.all(
+      `SELECT * FROM notes WHERE item_id NOT LIKE 'day-%' AND item_id NOT IN (SELECT id FROM items)`,
+    );
   }
 
   addTodo(title: string, due: string | null, itemId: string | null = null, now = new Date()): Todo {
