@@ -11,6 +11,8 @@ A model in Ollama, on the owner's own hardware, turns each item into one embeddi
 - **Several embeddings per long document**: left out to keep it small. Only the start of a long text is embedded, and word search covers the rest.
 - **Embeddings instead of Haiku**: rejected because they can't write summaries, pages or to-dos.
 
+- **EmbeddingGemma as the default model**: rejected in favour of BGE-M3. In a small test with 14 made-up mails and 22 searches in Finnish, Swedish and English, almost none sharing a word with the right mail, BGE-M3 had it in the first three 22 times and EmbeddingGemma 17 times. EmbeddingGemma was about four times faster and stays available as a setting.
+
 ## Consequences
 
 - Ollama is a second service, but an optional one.

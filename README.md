@@ -75,12 +75,14 @@ A note you edit above that heading, or delete, is yours from then on: Pasta does
 Optional. With it, a search for "bathroom renovation" can find a mail that only says "tiles and plumber". A small model turns each item into numbers that can be compared (an embedding). It runs in [Ollama](https://ollama.com) on your own hardware and needs no graphics card.
 
 1. In `.env`, uncomment `COMPOSE_PROFILES` and `OLLAMA_URL`.
-2. Start it and download the model once (about 620 MB):
+2. Start it and download the model once (about 1.2 GB):
 
    ```sh
    docker compose up -d
-   docker compose exec ollama ollama pull embeddinggemma
+   docker compose exec ollama ollama pull bge-m3
    ```
+
+If that is too heavy for your NAS, set `PASTA_EMBED_MODEL=embeddinggemma` and pull that instead. It is half the size, but finds less in Finnish and Swedish.
 
 If Ollama already runs somewhere else, such as in a Kubernetes cluster, set only `OLLAMA_URL` to its address and pull the model there. Ollama has no password, so keep it on your home network.
 

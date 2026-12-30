@@ -61,7 +61,7 @@ test('another model embeds everything again and never mixes with the old one', a
   const { store, settings, embeddings } = await setup(t);
   store.saveFetch('gmail', { items: mails });
   await embeddings.sync();
-  const other = new Embeddings({ ...settings, embedModel: 'bge-m3' }, store);
+  const other = new Embeddings({ ...settings, embedModel: 'embeddinggemma' }, store);
   assert.deepEqual(await other.search('bathroom'), []);
   assert.equal((await other.sync()).done, 2);
   assert.equal((await other.search('bathroom'))[0]!.id, 'tiles');
@@ -72,7 +72,7 @@ test('one odd item is skipped, and an outage stops the round', async (t) => {
   const { store, embeddings } = await setup(t, {}, (input) => down || /Pizza/.test(input));
   store.saveFetch('gmail', { items: mails });
   assert.deepEqual(await embeddings.sync(), { done: 1 });
-  assert.equal(store.withoutVector('embeddinggemma').length, 1);
+  assert.equal(store.withoutVector('bge-m3').length, 1);
   down = true;
   store.saveFetch('gmail', { items: [1, 2, 3, 4].map((n) => item({ id: `more-${n}` })) });
   const { done, error } = await embeddings.sync();

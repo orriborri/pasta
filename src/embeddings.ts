@@ -2,7 +2,7 @@ import type { Config } from './config.ts';
 import { errorText, getJson } from './sources/http.ts';
 import type { Item, SearchOptions, Store } from './store.ts';
 
-/** What fits in the smallest model. Longer texts are still found by their words. */
+/** About what fits in the smallest model; Ollama cuts the rest. Longer texts are still found by their words. */
 const MAX_TEXT = 6000;
 /** How far down each list a result can be and still count. */
 const DEPTH = 50;

@@ -19,7 +19,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     model: text('PASTA_MODEL', 'claude-haiku-5-5'),
     anthropicKey: text('ANTHROPIC_API_KEY'),
     ollamaUrl: text('OLLAMA_URL').replace(/\/+$/, ''),
-    embedModel: text('PASTA_EMBED_MODEL', 'embeddinggemma'),
+    embedModel: text('PASTA_EMBED_MODEL', 'bge-m3'),
     syncMinutes: number('SYNC_MINUTES', 30),
     lookbackDays: number('LOOKBACK_DAYS', 14),
     dailyLimit: number('DAILY_LIMIT', 300),
