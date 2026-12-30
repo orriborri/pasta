@@ -23,3 +23,14 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+
+  # Optional: only starts with COMPOSE_PROFILES=embeddings. Reachable by Pasta, not from your network.
+  ollama:
+    image: ollama/ollama
+    profiles: [embeddings]
+    restart: unless-stopped
+    volumes:
+      - ollama:/root/.ollama
+
+volumes:
+  ollama:

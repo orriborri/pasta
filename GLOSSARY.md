@@ -14,6 +14,10 @@ _Avoid_: source file, master copy
 What Haiku made of an **Item**: a summary, search words and to-dos. It is never a source; cite the **Original**.
 _Avoid_: evidence, extraction
 
+**Embedding**:
+A list of numbers that stands for the meaning of an **Item**, so that items about the same thing can be found without sharing a word. Made at home by a small model, not by Haiku.
+_Avoid_: vector index, semantic layer
+
 **To-do**:
 Something the owner has to do. The same list is in Pasta and in Home Assistant.
 _Avoid_: task, commitment

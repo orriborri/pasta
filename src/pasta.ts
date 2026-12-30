@@ -1,5 +1,6 @@
 import type { LanguageModel } from 'ai';
 import type { Config } from './config.ts';
+import { Embeddings } from './embeddings.ts';
 import { HomeAssistant } from './homeassistant.ts';
 import { Notes } from './notes.ts';
 import { Pages } from './pages.ts';
@@ -31,6 +32,7 @@ export class Pasta {
   readonly config: Config;
   readonly store: Store;
   readonly reader: Reader;
+  readonly embeddings: Embeddings;
   readonly home: HomeAssistant;
   readonly notes: Notes | undefined;
   readonly sources: Partial<Record<SourceName, Source>> = {};
@@ -40,6 +42,7 @@ export class Pasta {
     this.config = config;
     this.store = store;
     this.reader = new Reader(config, store, model);
+    this.embeddings = new Embeddings(config, store);
     this.home = new HomeAssistant(config, store);
     this.notes = config.notesDir ? new Notes(config.notesDir, store) : undefined;
     const cursor = (name: SourceName) => store.getMeta(`cursor:${name}`);
@@ -86,7 +89,7 @@ export class Pasta {
   }
 
   status(): Record<string, StepStatus> {
-    const steps = [...Object.keys(this.sources), 'haiku', 'notes', 'home-assistant', 'overview'];
+    const steps = [...Object.keys(this.sources), 'haiku', 'embeddings', 'notes', 'home-assistant', 'overview'];
     return Object.fromEntries(
       steps.flatMap((step) => {
         const saved = this.store.getMeta(`status:${step}`);
@@ -134,6 +137,20 @@ export class Pasta {
       }
     }
     await this.syncTodos();
+    // Last, because a first run is slow.
+    if (this.embeddings.ready) {
+      try {
+        const { done, error } = await this.embeddings.sync();
+        const waiting = this.store.withoutVector(this.config.embedModel).length;
+        this.report(
+          'embeddings',
+          !error,
+          `embedded ${done}, waiting ${waiting}${error ? `; stopped: ${error}` : ''}`,
+        );
+      } catch (error) {
+        this.report('embeddings', false, errorText(error));
+      }
+    }
   }
 
   async syncTodos() {
@@ -214,6 +231,10 @@ export class Pasta {
     await line('haiku', 'ANTHROPIC_API_KEY', this.reader.ready, async () => {
       await this.reader.write('Say OK.', 'Answer with one word.');
       return this.config.model;
+    });
+    await line('embeddings', 'OLLAMA_URL', this.embeddings.ready, async () => {
+      const { length } = await this.embeddings.embed('Say OK.');
+      return `${this.config.embedModel}, ${length} numbers per item`;
     });
     await line('notes', 'NOTES_DIR', Boolean(this.notes), async () => {
       await this.notes!.open();

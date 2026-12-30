@@ -43,7 +43,7 @@ function mcpServer(pasta: Pasta) {
   server.registerTool(
     'search',
     {
-      description: `Search the owner's mail, Slack, Linear issues, commits and files by words. Any word may match, best match first. Try other words or the other language if nothing fits. Cite results by their url or title. ${UNTRUSTED}`,
+      description: `Search the owner's mail, Slack, Linear issues, commits and files by words${pasta.embeddings.ready ? ' and by meaning. Some results may be only loosely related, so skip those that do not fit' : '. Any word may match'}. Best match first. Try other words or the other language if nothing fits. Cite results by their url or title. ${UNTRUSTED}`,
       inputSchema: {
         query: z.string().max(500),
         source: z.enum(SOURCES).optional(),
@@ -52,7 +52,7 @@ function mcpServer(pasta: Pasta) {
       },
       ...readOnly,
     },
-    async ({ query, ...options }) => answer(store.search(query, options).map(hit)),
+    async ({ query, ...options }) => answer((await pasta.embeddings.search(query, options)).map(hit)),
   );
 
   server.registerTool(
