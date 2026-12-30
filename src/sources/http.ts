@@ -1,3 +1,12 @@
+export class HttpError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
 /** Fetch JSON with a time limit. Waits and retries when the service says it is busy. */
 export async function getJson<T>(
   url: string,
@@ -13,7 +22,7 @@ export async function getJson<T>(
     }
     if (!response.ok) {
       const text = (await response.text()).slice(0, 300);
-      throw new Error(`${new URL(url).host} answered ${response.status}: ${text}`);
+      throw new HttpError(response.status, `${new URL(url).host} answered ${response.status}: ${text}`);
     }
     return (await response.json()) as T;
   }

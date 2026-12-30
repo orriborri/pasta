@@ -1,4 +1,4 @@
-import type { FetchResult, NewItem } from '../store.ts';
+import { daysAgo, type FetchResult, type NewItem } from '../store.ts';
 import { getJson } from './http.ts';
 
 interface Issue {
@@ -11,74 +11,97 @@ interface Issue {
   priorityLabel: string;
   state: { name: string };
   project: { name: string } | null;
+  assignee?: { name: string } | null;
   comments: { nodes: { body: string; user: { name: string } | null }[] };
+}
+interface Page {
+  nodes: Issue[];
+  pageInfo: { hasNextPage: boolean; endCursor: string };
 }
 interface Answer {
   errors?: { message: string }[];
-  data?: {
-    viewer: {
-      name: string;
-      assignedIssues: { nodes: Issue[]; pageInfo: { hasNextPage: boolean; endCursor: string } };
-    };
-  };
+  data?: { viewer: { name: string; assignedIssues: Page }; issues?: Page };
 }
 
-const QUERY = `query ($after: String) {
+const FIELDS = `
+  nodes {
+    identifier title description url updatedAt dueDate priorityLabel
+    state { name } project { name } assignee { name }
+    comments(first: 20) { nodes { body user { name } } }
+  }
+  pageInfo { hasNextPage endCursor }`;
+
+const MINE = `query ($after: String) {
   viewer {
     name
-    assignedIssues(first: 50, after: $after, filter: { state: { type: { in: ["started", "unstarted"] } } }) {
-      nodes {
-        identifier title description url updatedAt dueDate priorityLabel
-        state { name } project { name }
-        comments(first: 20) { nodes { body user { name } } }
-      }
-      pageInfo { hasNextPage endCursor }
-    }
+    assignedIssues(first: 50, after: $after, filter: { state: { type: { in: ["started", "unstarted"] } } }) {${FIELDS}}
   }
+}`;
+
+const CHANGED = `query ($after: String, $since: DateTimeOrDuration!) {
+  viewer { name }
+  issues(first: 50, after: $after, filter: { updatedAt: { gte: $since } }) {${FIELDS}}
 }`;
 
 export class Linear {
   private key: string;
+  private lookbackDays: number;
+  private all: boolean;
   private api: string;
 
-  constructor(key: string, api = 'https://api.linear.app/graphql') {
+  /** With `all`, also every issue of your teams that changed, not only your own. */
+  constructor(key: string, lookbackDays: number, all = false, api = 'https://api.linear.app/graphql') {
     this.key = key;
+    this.lookbackDays = lookbackDays;
+    this.all = all;
     this.api = api;
   }
 
-  private async page(after: string | null) {
+  private async ask(query: string, variables: Record<string, string | null>) {
     const answer = await getJson<Answer>(this.api, {
       method: 'POST',
       headers: { authorization: this.key, 'content-type': 'application/json' },
-      body: JSON.stringify({ query: QUERY, variables: { after } }),
+      body: JSON.stringify({ query, variables }),
     });
     if (answer.errors?.length || !answer.data) {
       throw new Error(`Linear: ${answer.errors?.[0]?.message ?? 'empty answer'}`);
     }
-    return answer.data.viewer;
+    return answer.data;
+  }
+
+  private async pages(query: string, variables: Record<string, string>, pick: (data: NonNullable<Answer['data']>) => Page) {
+    const issues: Issue[] = [];
+    let after: string | null = null;
+    do {
+      const page: Page = pick(await this.ask(query, { ...variables, after }));
+      issues.push(...page.nodes);
+      after = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
+    } while (after);
+    return issues;
   }
 
   async whoAmI() {
-    return (await this.page(null)).name;
+    return (await this.ask(MINE, { after: null })).viewer.name;
   }
 
-  /** Every open issue assigned to the owner, each time. */
-  async fetch(): Promise<FetchResult> {
-    const items: NewItem[] = [];
-    let after: string | null = null;
-    do {
-      const { assignedIssues } = await this.page(after);
-      items.push(...assignedIssues.nodes.map(toItem));
-      after = assignedIssues.pageInfo.hasNextPage ? assignedIssues.pageInfo.endCursor : null;
-    } while (after);
-    return { items, openSnapshot: true };
+  /** Every open issue assigned to the owner, each time, and optionally what else changed. */
+  async fetch(cursor?: string, now = new Date()): Promise<FetchResult> {
+    const mine = await this.pages(MINE, {}, (data) => data.viewer.assignedIssues);
+    const items = mine.map((issue) => toItem(issue, true));
+    if (!this.all) return { items, openSnapshot: true };
+    const known = new Set(items.map((item) => item.id));
+    const since = cursor ?? daysAgo(this.lookbackDays, now).toISOString();
+    const changed = await this.pages(CHANGED, { since }, (data) => data.issues!);
+    items.push(...changed.map((issue) => toItem(issue, false)).filter((item) => !known.has(item.id)));
+    return { items, openSnapshot: true, cursor: now.toISOString() };
   }
 }
 
-function toItem(issue: Issue): NewItem {
+function toItem(issue: Issue, open: boolean): NewItem {
   const facts = [
     `Status: ${issue.state.name}`,
     `Priority: ${issue.priorityLabel}`,
+    issue.assignee && `Assigned to: ${issue.assignee.name}`,
     issue.dueDate && `Due: ${issue.dueDate}`,
     issue.project && `Project: ${issue.project.name}`,
   ].filter(Boolean);
@@ -92,8 +115,8 @@ function toItem(issue: Issue): NewItem {
     url: issue.url,
     createdAt: new Date(issue.updatedAt),
     version: issue.updatedAt,
-    read: false,
-    open: true,
+    read: true,
+    open,
     links: issue.project ? [issue.project.name] : [],
   };
 }

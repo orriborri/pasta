@@ -8,6 +8,7 @@ import { strToU8, zipSync } from 'fflate';
 import { Files, officeText } from '../src/sources/files.ts';
 import { Git } from '../src/sources/git.ts';
 import { htmlText } from '../src/sources/html.ts';
+import { GitLab } from '../src/sources/gitlab.ts';
 import { mailText } from '../src/sources/gmail.ts';
 import { Linear } from '../src/sources/linear.ts';
 import { Slack } from '../src/sources/slack.ts';
@@ -84,11 +85,11 @@ test('linear: follows pages and reports errors', async (t) => {
       } } },
     };
   });
-  const result = await new Linear('key', api).fetch();
+  const result = await new Linear('key', 14, false, api).fetch();
   assert.deepEqual(result.items.map((found) => found.id), ['linear-A-1', 'linear-A-2']);
   assert.match(result.items[0]!.body, /^Status: In Progress \| Priority: High \| Due: 2026-12-31/);
   broken = true;
-  await assert.rejects(new Linear('key', api).fetch(), /Authentication required/);
+  await assert.rejects(new Linear('key', 14, false, api).fetch(), /Authentication required/);
 });
 
 test('git: reads commits from normal and bare repositories', async (t) => {
@@ -176,4 +177,72 @@ test('html text: entities, hidden parts and hostile input', () => {
   const start = performance.now();
   for (const piece of ['<', '<style>', '<div>', '&', '<!--', ' ', '\n']) htmlText(piece.repeat(500_000));
   assert.ok(performance.now() - start < 5000);
+});
+
+test('linear: "all" adds changed issues of others, which are not open for the owner', async (t) => {
+  const issue = (identifier: string) => ({
+    identifier, title: 'x', description: null, url: '', updatedAt: '2026-12-01T10:00:00Z', dueDate: null,
+    priorityLabel: 'None', state: { name: 'Done' }, project: { name: 'Billing' }, comments: { nodes: [] },
+  });
+  const page = (...ids: string[]) => ({ nodes: ids.map(issue), pageInfo: { hasNextPage: false, endCursor: '' } });
+  let since = '';
+  const api = await fakeApi(t, (_request, body) => {
+    const { query, variables } = JSON.parse(body);
+    if (query.includes('assignedIssues')) return { data: { viewer: { name: 'O', assignedIssues: page('A-1') } } };
+    since = variables.since;
+    return { data: { viewer: { name: 'O' }, issues: page('A-1', 'A-2') } };
+  });
+  const { items, cursor } = await new Linear('key', 14, true, api).fetch('2026-12-01T00:00:00Z');
+  assert.equal(since, '2026-12-01T00:00:00Z');
+  assert.deepEqual(items.map(({ id, open }) => [id, open]), [['linear-A-1', true], ['linear-A-2', false]]);
+  assert.deepEqual(items[1]!.links, ['Billing']);
+  assert.ok(cursor);
+});
+
+test('gitlab: merge requests and issues with comments, only from chosen projects', async (t) => {
+  const me = { id: 7, name: 'Orre' };
+  const anna = { id: 8, name: 'Anna' };
+  let broken = false;
+  const paths: string[] = [];
+  const entry = (iid: number, changes = {}) => ({
+    iid, title: 'Fix login', description: 'Why', state: 'opened', updated_at: '2026-12-29T10:00:00Z',
+    web_url: `https://gl/${iid}`, author: anna, ...changes,
+  });
+  const api = await fakeApi(t, (request, _body, url) => {
+    assert.equal(request.headers['private-token'], 'glpat');
+    paths.push(url.pathname + url.search);
+    const path = url.pathname.replace('/api/v4', '');
+    if (path === '/user') return me;
+    if (path === '/projects') {
+      return [{ id: 1, path_with_namespace: 'Team/shop' }, { id: 2, path_with_namespace: 'team-old/x' }];
+    }
+    if (path === '/projects/1/merge_requests') {
+      if (broken) return { status: 502, json: {} };
+      // A full first page means there may be another one.
+      return url.searchParams.get('page') === '1'
+        ? Array.from({ length: 100 }, (_, n) => entry(n + 1, n === 0 ? { draft: true, reviewers: [me] } : {}))
+        : [entry(101, { state: 'merged', author: me })];
+    }
+    if (path === '/projects/1/issues') return { status: 403, json: { message: 'forbidden' } };
+    if (path.endsWith('/notes')) {
+      return [{ body: 'newer', system: false, author: me }, { body: 'changed label', system: true, author: me }, { body: 'older', system: false, author: anna }];
+    }
+    return { status: 500, json: { path } };
+  });
+  const gitlab = new GitLab(api, 'glpat', 14, ['team']);
+  const now = new Date('2026-12-30T12:00:00Z');
+  const result = await gitlab.fetch(undefined, now);
+  assert.deepEqual(result.warnings, []);
+  assert.equal(result.items.length, 101);
+  const [first] = result.items;
+  assert.equal(first!.title, 'shop!1 Fix login');
+  assert.match(first!.body, /^Status: draft, opened \| Project: Team\/shop \| Reviewers: Orre\n\nWhy\n\nAnna: older\n\nOrre: newer$/);
+  assert.deepEqual([0, 1, 100].map((n) => result.items[n]!.open), [true, false, false]);
+  assert.ok(paths.some((path) => path.includes('scope=all') && path.includes('updated_after=2026-12-16T12')));
+
+  assert.equal(result.cursor, '2026-12-30T12:00:00Z');
+  broken = true;
+  const failed = await gitlab.fetch(result.cursor, now);
+  assert.equal(failed.cursor, undefined);
+  assert.match(failed.warnings![0]!, /Team\/shop: .*502/);
 });

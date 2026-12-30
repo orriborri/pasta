@@ -34,7 +34,7 @@ function mcpServer(pasta: Pasta) {
   server.registerTool(
     'daily_overview',
     {
-      description: `The owner's day: open to-dos, open Linear issues and what came in during the last 24 hours, plus this morning's written overview. ${UNTRUSTED}`,
+      description: `The owner's day: open to-dos, open Linear issues and GitLab merge requests, document changes to review, and what came in during the last 24 hours, plus this morning's written overview. ${UNTRUSTED}`,
       ...readOnly,
     },
     async () => answer({ written: savedOverview(store) ?? null, ...gather(store) }),
@@ -43,7 +43,7 @@ function mcpServer(pasta: Pasta) {
   server.registerTool(
     'search',
     {
-      description: `Search the owner's mail, Slack, Linear issues, commits and files by words. Any word may match, best match first. Try other words or the other language if nothing fits. Cite results by their url or title. ${UNTRUSTED}`,
+      description: `Search the owner's mail, Slack, Linear issues, GitLab merge requests and issues, commits and files by words. Any word may match, best match first. Try other words or the other language if nothing fits. Cite results by their url or title. ${UNTRUSTED}`,
       inputSchema: {
         query: z.string().max(500),
         source: z.enum(SOURCES).optional(),
@@ -126,6 +126,43 @@ function mcpServer(pasta: Pasta) {
         await pasta.syncTodos();
       }
       return answer({ id, title: todo.title, status: 'done' });
+    },
+  );
+
+  server.registerTool(
+    'suggested_changes',
+    {
+      description: `Changes Pasta suggests to the owner's own documents, waiting for approval. Show the owner what would change and why. ${UNTRUSTED}`,
+      ...readOnly,
+    },
+    async () =>
+      answer(
+        store.changes('waiting').map(({ id, path, edits }) => ({
+          id,
+          document: path,
+          edits: edits.map((edit) => ({
+            ...edit,
+            sources: edit.sources.map((source) => {
+              const item = store.getItem(source);
+              return item ? { title: item.title, url: item.url } : { title: source, url: '' };
+            }),
+          })),
+        })),
+      ),
+  );
+
+  server.registerTool(
+    'decide_change',
+    {
+      description:
+        'Apply, skip or undo one suggested change to a document. Only after the owner has seen that change and said what to do with it.',
+      inputSchema: { id: z.number().int(), decision: z.enum(['apply', 'skip', 'undo']) },
+      annotations: { destructiveHint: true },
+    },
+    async ({ id, decision }) => {
+      if (!pasta.documents) throw new Error('PASTA_DOCS is not set');
+      const change = await pasta.documents.decide(id, decision);
+      return answer({ id, document: change.path, status: change.status });
     },
   );
 

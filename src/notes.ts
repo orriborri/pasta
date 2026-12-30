@@ -9,7 +9,7 @@ import type { Item, Store } from './store.ts';
 export const NOTES_MARKER = '.pasta-notes';
 const MAX_TEXT = 20_000;
 const FOLDERS: Record<string, string> = {
-  slack: 'Slack', gmail: 'Gmail', linear: 'Linear', files: 'Files',
+  slack: 'Slack', gmail: 'Gmail', linear: 'Linear', gitlab: 'GitLab', files: 'Files',
 };
 
 /** Everything from this heading on belongs to the owner and is kept when Pasta rewrites a note. */
@@ -64,7 +64,7 @@ export function renderItem(item: Item): string {
 
 /** Writes items to a folder of Markdown notes that link to people, projects and places. */
 export class Notes {
-  private dir: string;
+  readonly dir: string;
   private store: Store;
 
   constructor(dir: string, store: Store) {
@@ -118,7 +118,7 @@ export class Notes {
   private path(item: Item): string {
     const date = localDate(new Date(item.created_at));
     const title = noteName(item.source === 'files' ? basename(item.title) : item.title);
-    const name = item.source === 'linear' ? title : `${date} ${title}`;
+    const name = item.source === 'linear' || item.source === 'gitlab' ? title : `${date} ${title}`;
     // Obsidian finds notes by name alone, so a name is used only once in all folders.
     const taken = this.store.noteNameTaken(`${name}.md`);
     return `${FOLDERS[item.source]}/${name}${taken ? ` ${hash(item.id).slice(0, 6)}` : ''}.md`;

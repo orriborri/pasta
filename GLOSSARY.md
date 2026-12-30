@@ -7,12 +7,16 @@ A stored copy of one original: a mail, a batch of chat messages, an issue, a com
 _Avoid_: record, document
 
 **Original**:
-The thing itself, where it lives: in Gmail, in Slack or on the NAS. Pasta reads **Originals** but never changes them.
+The thing itself, where it lives: in Gmail, in Slack or on the NAS. Pasta reads **Originals** but never changes them without approval.
 _Avoid_: source file, master copy
 
 **Reading**:
 What Haiku made of an **Item**: a summary, search words and to-dos. It is never a source; cite the **Original**.
 _Avoid_: evidence, extraction
+
+**Suggested change**:
+An edit to one of the owner's own documents that waits for approval. It names the **Items** it is based on.
+_Avoid_: patch, proposal
 
 **To-do**:
 Something the owner has to do. The same list is in Pasta and in Home Assistant.

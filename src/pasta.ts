@@ -1,12 +1,14 @@
 import type { LanguageModel } from 'ai';
 import type { Config } from './config.ts';
 import { HomeAssistant } from './homeassistant.ts';
+import { Documents } from './documents.ts';
 import { Notes } from './notes.ts';
 import { Pages } from './pages.ts';
 import { dayItems, savedOverview, writeOverview } from './overview.ts';
 import { localDate, Reader } from './reader.ts';
 import { Files } from './sources/files.ts';
 import { Git } from './sources/git.ts';
+import { GitLab } from './sources/gitlab.ts';
 import { Gmail } from './sources/gmail.ts';
 import { errorText } from './sources/http.ts';
 import { Linear } from './sources/linear.ts';
@@ -33,6 +35,7 @@ export class Pasta {
   readonly reader: Reader;
   readonly home: HomeAssistant;
   readonly notes: Notes | undefined;
+  readonly documents: Documents | undefined;
   readonly sources: Partial<Record<SourceName, Source>> = {};
   private stopped = false;
 
@@ -42,6 +45,9 @@ export class Pasta {
     this.reader = new Reader(config, store, model);
     this.home = new HomeAssistant(config, store);
     this.notes = config.notesDir ? new Notes(config.notesDir, store) : undefined;
+    this.documents = config.docsDir
+      ? new Documents(config.docsDir, store, this.reader, this.notes)
+      : undefined;
     const cursor = (name: SourceName) => store.getMeta(`cursor:${name}`);
     if (config.slackToken) {
       const slack = new Slack(config.slackToken, config.lookbackDays);
@@ -58,8 +64,12 @@ export class Pasta {
       this.sources.gmail = { fetch: () => gmail.fetch(cursor('gmail')), check: () => gmail.whoAmI() };
     }
     if (config.linearKey) {
-      const linear = new Linear(config.linearKey);
-      this.sources.linear = { fetch: () => linear.fetch(), check: () => linear.whoAmI() };
+      const linear = new Linear(config.linearKey, config.lookbackDays, config.linearAll);
+      this.sources.linear = { fetch: () => linear.fetch(cursor('linear')), check: () => linear.whoAmI() };
+    }
+    if (config.gitlabToken) {
+      const gitlab = new GitLab(config.gitlabUrl, config.gitlabToken, config.lookbackDays, config.gitlabOnly);
+      this.sources.gitlab = { fetch: () => gitlab.fetch(cursor('gitlab')), check: () => gitlab.whoAmI() };
     }
     if (config.reposDir) {
       const git = new Git(config.reposDir, config.lookbackDays);
@@ -86,7 +96,7 @@ export class Pasta {
   }
 
   status(): Record<string, StepStatus> {
-    const steps = [...Object.keys(this.sources), 'haiku', 'notes', 'home-assistant', 'overview'];
+    const steps = [...Object.keys(this.sources), 'haiku', 'notes', 'documents', 'home-assistant', 'overview'];
     return Object.fromEntries(
       steps.flatMap((step) => {
         const saved = this.store.getMeta(`status:${step}`);
@@ -133,7 +143,25 @@ export class Pasta {
         this.report('notes', false, errorText(error));
       }
     }
+    if (this.documents) {
+      try {
+        const { suggested, error } = await this.documents.sync();
+        this.report('documents', !error, `suggested ${suggested} changes${error ? `; stopped: ${error}` : ''}`);
+      } catch (error) {
+        this.report('documents', false, errorText(error));
+      }
+    }
+    await this.reviewChanges();
     await this.syncTodos();
+  }
+
+  /** Acts on changes that were ticked in the vault. */
+  async reviewChanges() {
+    try {
+      await this.documents?.review();
+    } catch (error) {
+      this.report('documents', false, errorText(error));
+    }
   }
 
   async syncTodos() {
@@ -173,6 +201,7 @@ export class Pasta {
           nextSync = Date.now() + this.config.syncMinutes * 60_000;
           await this.sync();
         } else {
+          await this.reviewChanges();
           await this.syncTodos();
         }
         await this.overviewIfDue();
@@ -204,6 +233,7 @@ export class Pasta {
       slack: 'SLACK_TOKEN',
       gmail: 'GMAIL_USER and GMAIL_APP_PASSWORD',
       linear: 'LINEAR_API_KEY',
+      gitlab: 'GITLAB_TOKEN',
       git: 'REPOS_DIR',
       files: 'FILES_DIR',
     } satisfies Record<SourceName, string>;
@@ -218,6 +248,9 @@ export class Pasta {
     await line('notes', 'NOTES_DIR', Boolean(this.notes), async () => {
       await this.notes!.open();
       return this.config.notesDir;
+    });
+    await line('documents', 'DOCS_DIR', Boolean(this.documents), async () => {
+      return `${(await this.documents!.list()).length} Markdown documents`;
     });
     await line('home assistant', 'HA_URL and HA_TOKEN', this.home.ready, async () => {
       return `${this.config.haTodo} has ${(await this.home.items()).length} items`;

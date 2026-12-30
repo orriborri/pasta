@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-export const SOURCES = ['slack', 'gmail', 'linear', 'git', 'files'] as const;
+export const SOURCES = ['slack', 'gmail', 'linear', 'gitlab', 'git', 'files'] as const;
 export type SourceName = (typeof SOURCES)[number];
 
 /** One piece of Evidence as a source hands it over. */
@@ -16,11 +16,11 @@ export interface NewItem {
   createdAt: Date;
   /** Changes when the original changes. An item with the same version is skipped. */
   version: string;
-  /** Whether Haiku should read it. Commits and Linear issues are already short and clear. */
+  /** Whether Haiku should read it. Commits are already short and clear. */
   read: boolean;
   /** A PDF or image that Haiku reads itself. */
   filePath?: string;
-  /** An open issue assigned to the owner. */
+  /** An open issue or merge request that the owner is part of. */
   open?: boolean;
   /** Names it belongs to, for items Haiku doesn't read. */
   links?: string[];
@@ -32,7 +32,7 @@ export interface FetchResult {
   cursor?: string;
   /** Items that no longer exist in the source. */
   gone?: string[];
-  /** The items are every open issue, so any other one is closed. */
+  /** The open items are all there are, so any other one is closed. */
   openSnapshot?: boolean;
   /** Parts that could not be fetched this time. */
   warnings?: string[];
@@ -55,6 +55,29 @@ export interface Item {
   keywords: string;
   /** JSON list of the people, projects and places it is about. */
   links: string;
+  open: number;
+  read_at: string | null;
+}
+
+/** One replacement in a document. */
+export interface Edit {
+  find: string;
+  replace: string;
+  reason: string;
+  /** IDs of the items it is based on. */
+  sources: string[];
+}
+
+/** A suggested change to one of the owner's documents. */
+export interface Change {
+  id: number;
+  path: string;
+  edits: Edit[];
+  status: 'waiting' | 'applied' | 'skipped' | 'undone';
+  created_at: string;
+  /** The whole document before the change, for undo. */
+  before: string | null;
+  after_hash: string | null;
 }
 
 export interface Todo {
@@ -129,6 +152,16 @@ const SCHEMA = `
     content TEXT NOT NULL,
     written_at TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS documents (path TEXT PRIMARY KEY, checked_at TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS changes (
+    id INTEGER PRIMARY KEY,
+    path TEXT NOT NULL,
+    edits TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'waiting',
+    created_at TEXT NOT NULL,
+    before TEXT,
+    after_hash TEXT
+  );
   CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 `;
 
@@ -190,7 +223,7 @@ export class Store {
       for (const item of result.items) if (this.saveItem(item, now)) changed++;
       for (const id of result.gone ?? []) this.removeItem(id);
       if (result.openSnapshot) {
-        const open = new Set(result.items.map((item) => item.id));
+        const open = new Set(result.items.filter((item) => item.open).map((item) => item.id));
         for (const row of this.all<{ id: string }>(
           'SELECT id FROM items WHERE source = ? AND open = 1',
           source,
@@ -281,14 +314,16 @@ export class Store {
         `UPDATE items SET state = 'read', summary = ?, keywords = ?, links = ?, noted = 0, read_at = ?, error = NULL WHERE id = ?`,
         reading.summary,
         reading.keywords.join(', '),
-        JSON.stringify(reading.links),
+        // Links the source gave, such as the project, are certain, so they stay.
+        JSON.stringify([...new Set([...(JSON.parse(item.links) as string[]), ...reading.links])]),
         now.toISOString(),
         item.id,
       );
       this.index(item.id);
       // A changed original is read again; its to-dos were already offered once.
       const offered = this.all('SELECT id FROM todos WHERE item_id = ?', item.id).length > 0;
-      if (offered || new Date(item.created_at) < daysAgo(TODO_MAX_AGE_DAYS, now)) return;
+      // Open issues and merge requests are in the overview already.
+      if (item.open || item.source === 'linear' || offered || new Date(item.created_at) < daysAgo(TODO_MAX_AGE_DAYS, now)) return;
       for (const todo of reading.todos) this.addTodo(todo.title, todo.due, item.id, now);
     });
   }
@@ -330,7 +365,7 @@ export class Store {
   /** What is new since `since`: items Haiku has read, and commits. Documents only if recent. */
   news(since: Date): Item[] {
     return this.all<Item>(
-      `SELECT * FROM items WHERE created_at >= ? AND source != 'linear' AND (state = 'read' OR source = 'git')
+      `SELECT * FROM items WHERE created_at >= ? AND (source != 'linear' OR open = 0) AND (state = 'read' OR source = 'git')
        ORDER BY created_at DESC LIMIT 150`,
       since.toISOString(),
     );
@@ -346,6 +381,52 @@ export class Store {
       `SELECT value FROM items, json_each(items.links) GROUP BY value ORDER BY count(*) DESC, value LIMIT ?`,
       limit,
     ).map((row) => row.value);
+  }
+
+  nameCounts(): { name: string; items: number }[] {
+    return this.all(
+      `SELECT min(value) AS name, count(DISTINCT items.id) AS items
+       FROM items, json_each(items.links) GROUP BY fold(value)`,
+    );
+  }
+
+  documentChecked(path: string): string | undefined {
+    return this.all<{ checked_at: string }>('SELECT checked_at FROM documents WHERE path = ?', path)[0]?.checked_at;
+  }
+
+  setDocumentChecked(path: string, now: Date) {
+    this.run('INSERT OR REPLACE INTO documents (path, checked_at) VALUES (?, ?)', path, now.toISOString());
+  }
+
+  addChange(path: string, edits: Edit[], now = new Date()) {
+    this.run(
+      'INSERT INTO changes (path, edits, created_at) VALUES (?, ?, ?)',
+      path,
+      JSON.stringify(edits),
+      now.toISOString(),
+    );
+  }
+
+  changes(status: Change['status']): Change[] {
+    return this.all<Change & { edits: string }>('SELECT * FROM changes WHERE status = ? ORDER BY id', status).map(
+      (row) => ({ ...row, edits: JSON.parse(row.edits) }),
+    );
+  }
+
+  change(id: number): Change | undefined {
+    const row = this.all<Change & { edits: string }>('SELECT * FROM changes WHERE id = ?', id)[0];
+    return row && { ...row, edits: JSON.parse(row.edits) };
+  }
+
+  updateChange(id: number, changes: Partial<Pick<Change, 'status' | 'before' | 'after_hash'>>) {
+    const change = { ...this.change(id)!, ...changes };
+    this.run(
+      'UPDATE changes SET status = ?, before = ?, after_hash = ? WHERE id = ?',
+      change.status,
+      change.before,
+      change.after_hash,
+      id,
+    );
   }
 
   /** Items linked to a name, newest first. */

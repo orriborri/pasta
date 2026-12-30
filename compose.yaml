@@ -4,21 +4,25 @@ services:
     restart: unless-stopped
     # Must be able to write PASTA_DATA and read PASTA_FILES. On Synology, `id` shows yours.
     user: "${PASTA_UID:-1026}:${PASTA_GID:-100}"
-    env_file: .env
+    # A second copy, such as one for work, has its own file. See README.
+    env_file: ${PASTA_ENV:-.env}
     environment:
       DATA_DIR: /data
       PORT: "3030"
       FILES_DIR: ${PASTA_FILES:+/files}
       REPOS_DIR: ${PASTA_REPOS:+/repos}
       NOTES_DIR: ${PASTA_NOTES:+/notes}
+      DOCS_DIR: ${PASTA_DOCS:+/docs}
     ports:
       - "${PASTA_PORT:-3030}:3030"
     volumes:
       - ${PASTA_DATA:-./data}:/data
       - ${PASTA_FILES:-./empty}:/files:ro
       - ${PASTA_REPOS:-./empty}:/repos:ro
-      # The only folder outside its data that Pasta writes to.
+      # The only folders outside its data that Pasta writes to.
       - ${PASTA_NOTES:-./empty}:/notes
+      # Changed only after you approve a suggestion.
+      - ${PASTA_DOCS:-./empty}:/docs
     security_opt:
       - no-new-privileges:true
     cap_drop:
