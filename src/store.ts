@@ -110,6 +110,7 @@ const SCHEMA = `
   CREATE INDEX IF NOT EXISTS items_state ON items (state, created_at);
   CREATE INDEX IF NOT EXISTS items_time ON items (source, created_at);
   CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5 (title, summary, keywords, author, body);
+  CREATE TABLE IF NOT EXISTS vectors (n INTEGER PRIMARY KEY, model TEXT NOT NULL, vector BLOB NOT NULL);
   CREATE TABLE IF NOT EXISTS todos (
     id INTEGER PRIMARY KEY,
     item_id TEXT,
@@ -237,6 +238,8 @@ export class Store {
   }
 
   private index(id: string) {
+    // The text changed, so its embedding is out of date.
+    this.run('DELETE FROM vectors WHERE n = (SELECT n FROM items WHERE id = ?)', id);
     this.run('DELETE FROM search WHERE rowid = (SELECT n FROM items WHERE id = ?)', id);
     this.run(
       `INSERT INTO search (rowid, title, summary, keywords, author, body)
@@ -246,6 +249,7 @@ export class Store {
   }
 
   private removeItem(id: string) {
+    this.run('DELETE FROM vectors WHERE n = (SELECT n FROM items WHERE id = ?)', id);
     this.run('DELETE FROM search WHERE rowid = (SELECT n FROM items WHERE id = ?)', id);
     this.run('DELETE FROM items WHERE id = ?', id);
   }
@@ -308,6 +312,51 @@ export class Store {
 
   getItem(id: string): Item | undefined {
     return this.all<Item>('SELECT * FROM items WHERE id = ?', id)[0];
+  }
+
+  itemByNumber(n: number): Item | undefined {
+    return this.all<Item>('SELECT * FROM items WHERE n = ?', n)[0];
+  }
+
+  /** Numbers of the items this model has not embedded yet, newest first. */
+  withoutVector(model: string): number[] {
+    return this.all<{ n: number }>(
+      `SELECT n FROM items WHERE n NOT IN (SELECT n FROM vectors WHERE model = ?) ORDER BY created_at DESC`,
+      model,
+    ).map((row) => row.n);
+  }
+
+  saveVector(n: number, model: string, vector: Float32Array) {
+    this.db
+      .prepare('INSERT OR REPLACE INTO vectors (n, model, vector) VALUES (?, ?, ?)')
+      .run(n, model, new Uint8Array(vector.buffer, vector.byteOffset, vector.byteLength));
+  }
+
+  /** Numbers of the items closest in meaning, best first. Comparing them all is fast enough for one person. */
+  nearest(model: string, query: Float32Array, options: SearchOptions = {}): number[] {
+    const rows = this.db
+      .prepare(
+        `SELECT vectors.n, vector FROM vectors JOIN items ON items.n = vectors.n
+         WHERE model = ? AND (? IS NULL OR source = ?) AND created_at >= ?`,
+      )
+      .iterate(
+        model,
+        options.source ?? null,
+        options.source ?? null,
+        options.days ? daysAgo(options.days).toISOString() : '',
+      ) as Iterable<{ n: number; vector: Uint8Array }>;
+    const found: { n: number; score: number }[] = [];
+    for (const row of rows) {
+      const vector = new Float32Array(row.vector.slice().buffer);
+      if (vector.length !== query.length) continue;
+      let score = 0;
+      for (let i = 0; i < query.length; i++) score += vector[i]! * query[i]!;
+      found.push({ n: row.n, score });
+    }
+    return found
+      .sort((a, b) => b.score - a.score)
+      .slice(0, options.limit ?? 10)
+      .map(({ n }) => n);
   }
 
   search(query: string, options: SearchOptions = {}): Item[] {

@@ -10,7 +10,7 @@ The graph lives in Markdown: each item becomes a note in one folder of the vault
 
 - **Trim the Rust code**: rejected because little would have remained after the pipeline, the search stack and the Slack and Linear fetchers were replaced.
 - **Rust fetchers with a TypeScript agent**: rejected because two languages and two builds bring back the complexity.
-- **Keep embeddings**: left out until full-text search is shown to miss things.
+- **Keep embeddings**: left out until full-text search is shown to miss things. _Changed by [ADR 0004](0004-embeddings-beside-word-search.md): they are back as an option._
 
 ## Consequences
 

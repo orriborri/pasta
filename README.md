@@ -6,7 +6,7 @@ A small personal second brain for one person, running on a NAS. It does five thi
 - **To-do list**: to-dos found in your mail, chats and files show up in Home Assistant. Ticking them works from both sides.
 - **Graph**: every mail, chat, issue and file becomes a Markdown note in your Obsidian vault, linked to the people, projects and places it is about.
 - **Pages that stay up to date**: each person, project and place gets a page that is rewritten when something new comes in.
-- **Search**: ask Claude, or any other MCP client, about your own mail, chats, issues, commits and files.
+- **Search**: ask Claude, or any other MCP client, about your own mail, chats, issues, commits and files. By words, and by meaning if you turn that on.
 
 ```
 Slack  Gmail  Linear  Git  NAS files
@@ -70,6 +70,24 @@ Pasta never changes documents you wrote yourself. If you already have a note cal
 
 A note you edit above that heading, or delete, is yours from then on: Pasta doesn't change or recreate it. Commits are listed in the day's note and get no notes of their own.
 
+### Search by meaning
+
+Optional. With it, a search for "bathroom renovation" can find a mail that only says "tiles and plumber". A small model turns each item into numbers that can be compared (an embedding). It runs in [Ollama](https://ollama.com) on your own hardware and needs no graphics card.
+
+1. In `.env`, uncomment `COMPOSE_PROFILES` and `OLLAMA_URL`.
+2. Start it and download the model once (about 1.2 GB):
+
+   ```sh
+   docker compose up -d
+   docker compose exec ollama ollama pull bge-m3
+   ```
+
+If that is too heavy for your NAS, set `PASTA_EMBED_MODEL=embeddinggemma` and pull that instead. It is half the size, but finds less in Finnish and Swedish.
+
+If Ollama already runs somewhere else, such as in a Kubernetes cluster, set only `OLLAMA_URL` to its address and pull the model there. Ollama has no password, so keep it on your home network.
+
+Old items are embedded newest first, for at most ten minutes per sync. The MCP tool `status` shows how many are waiting. When Ollama is off or not reachable, search works by words as before. Only the start of a long text is embedded (about 6,000 characters); the rest is found by its words.
+
 ### Slack token
 
 Create an app at <https://api.slack.com/apps>, add these **user token scopes**, and install it to your workspace:
@@ -113,6 +131,7 @@ node --env-file=.env src/main.ts check
 | `src/sources/` | One file per source. Each returns items and a cursor |
 | `src/store.ts` | The SQLite file: items, search and to-dos |
 | `src/reader.ts` | What Haiku is asked, and what happens when it fails |
+| `src/embeddings.ts` | Search by meaning, through Ollama |
 | `src/homeassistant.ts` | Keeps the two to-do lists the same |
 | `src/overview.ts` | The morning overview |
 | `src/notes.ts` | The Markdown notes and their links |
